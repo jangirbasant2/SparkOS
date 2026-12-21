@@ -21,10 +21,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +41,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,8 +55,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.deskbot.app.core.config.ApiKeyStatus
+import com.deskbot.app.core.config.AssistantVoice
+import com.deskbot.app.core.config.LiveVoiceModel
+import com.deskbot.app.core.config.SocialProactivityMode
 import com.deskbot.app.ui.DeskBotUiState
 import com.deskbot.app.ui.theme.DeskBotColors
+import com.deskbot.app.vision.gestures.CustomGesture
+import com.deskbot.app.vision.recognition.FaceProfile
 
 @Composable
 fun SettingsScreen(
@@ -59,6 +69,25 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onToggleCameraOverlay: (Boolean) -> Unit,
     onToggleMotorTelemetry: (Boolean) -> Unit,
+    onToggleFaceContours: (Boolean) -> Unit,
+    onToggleHandTracking: (Boolean) -> Unit,
+    onToggleGloveAssist: (Boolean) -> Unit,
+    onSelectLiveModel: (LiveVoiceModel) -> Unit,
+    onSelectAssistantVoice: (AssistantVoice) -> Unit,
+    onToggleStreamCameraToVoice: (Boolean) -> Unit,
+    onToggleAskUnknownGestures: (Boolean) -> Unit,
+    onToggleAutoReactKnownGestures: (Boolean) -> Unit,
+    onToggleLiveCaptions: (Boolean) -> Unit,
+    onSelectCompanionProactivity: (SocialProactivityMode) -> Unit,
+    onToggleReactAbsenceAppearance: (Boolean) -> Unit,
+    onToggleEmpatheticCheckIns: (Boolean) -> Unit,
+    onToggleLocalPhoneControl: (Boolean) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenWriteSettingsPermission: () -> Unit,
+    onStartFaceEnrollment: (String) -> Unit,
+    onDeleteFaceProfile: (String) -> Unit,
+    onRenameCustomGesture: (String, String) -> Unit,
+    onDeleteCustomGesture: (String) -> Unit,
     onApiKeyDraftChanged: (String) -> Unit,
     onSaveApiKey: () -> Unit,
     onClearApiKey: () -> Unit,
@@ -69,6 +98,9 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     var revealApiKey by remember { mutableStateOf(false) }
+    var enrollNameDraft by remember { mutableStateOf("") }
+    var renameTargetGesture by remember { mutableStateOf<CustomGesture?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -105,7 +137,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "PHASE 1 CONFIGURATION & MODULAR READINESS",
+                        text = "PHASE 1–4.5 CONFIGURATION & MODULAR READINESS",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
@@ -149,6 +181,27 @@ fun SettingsScreen(
                         checked = uiState.settings.showMotorTelemetry,
                         onCheckedChange = onToggleMotorTelemetry
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Show Face Contours",
+                        subtitle = "Draw full eye outlines, iris centers, and inner/outer lip contours.",
+                        checked = uiState.settings.showFaceContours,
+                        onCheckedChange = onToggleFaceContours
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Enable 10-Finger Hand Tracking",
+                        subtitle = "Run Phase 2 dual-hand 21-landmark skeleton and finger counter.",
+                        checked = uiState.settings.enableHandTracking,
+                        onCheckedChange = onToggleHandTracking
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Glove / Arm-Assisted Hand Tracking",
+                        subtitle = "Use Pose wrist fallback & ROI contrast retry when wearing thick gloves.",
+                        checked = uiState.settings.gloveAssistedHandTracking,
+                        onCheckedChange = onToggleGloveAssist
+                    )
                 }
 
                 SectionCard(title = "HARDWARE PERMISSIONS") {
@@ -170,9 +223,169 @@ fun SettingsScreen(
                         onOpenSettings = onOpenAppSettings
                     )
                 }
+
+                SectionCard(title = "CUSTOM GESTURES (${uiState.customGestures.size})") {
+                    Text(
+                        text = "Hold an unknown 1H or 2H pose steady for 1.5s on the HUD to ask via Voice or teach manually.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeskBotColors.TextSecondary
+                    )
+                    if (uiState.customGestures.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            uiState.customGestures.forEach { gesture ->
+                                CustomGestureRow(
+                                    gesture = gesture,
+                                    onRename = {
+                                        renameTargetGesture = gesture
+                                        renameDraft = gesture.name
+                                    },
+                                    onDelete = { onDeleteCustomGesture(gesture.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SectionCard(title = "LIVE VOICE & GEMINI LIVE AI") {
+                    Text("Live Model", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiveVoiceModel.entries.forEach { model ->
+                            val selected = uiState.settings.liveModel == model
+                            OutlinedButton(
+                                onClick = { onSelectLiveModel(model) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) DeskBotColors.LimeTrackDim else Color.Transparent
+                                )
+                            ) {
+                                Text(
+                                    text = model.displayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Assistant Voice", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistantVoice.entries.chunked(3).forEach { rowVoices ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rowVoices.forEach { voice ->
+                                    val selected = uiState.settings.assistantVoice == voice
+                                    OutlinedButton(
+                                        onClick = { onSelectAssistantVoice(voice) },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (selected) DeskBotColors.LimeTrackDim else Color.Transparent
+                                        )
+                                    ) {
+                                        Text(
+                                            text = voice.displayLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingSwitchRow(
+                        title = "Stream Camera to Voice AI (Low Data 0.5 FPS)",
+                        subtitle = "Send a compact 512px JPEG every 2s so Gemini Live sees your desk.",
+                        checked = uiState.settings.streamCameraToVoiceAi,
+                        onCheckedChange = onToggleStreamCameraToVoice
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Ask Out Loud on Unknown Gestures",
+                        subtitle = "When a 1.5s unknown hand pose occurs, ask verbally and learn via save_custom_gesture.",
+                        checked = uiState.settings.askOutLoudOnUnknownGestures,
+                        onCheckedChange = onToggleAskUnknownGestures
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Auto-React to Known Gestures",
+                        subtitle = "Optional brief reaction when you show HEART/OK/etc. (10s cooldown).",
+                        checked = uiState.settings.autoReactToKnownGestures,
+                        onCheckedChange = onToggleAutoReactKnownGestures
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Show Live Voice Captions",
+                        subtitle = "Render live user & DeskBot speech subtitles along the HUD bottom.",
+                        checked = uiState.settings.showLiveVoiceCaptions,
+                        onCheckedChange = onToggleLiveCaptions
+                    )
+                }
+
+                SectionCard(title = "SOCIAL COMPANION & PHONE CONTROL") {
+                    Text("Companion Proactivity", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SocialProactivityMode.entries.forEach { mode ->
+                            val selected = uiState.settings.companionProactivity == mode
+                            OutlinedButton(
+                                onClick = { onSelectCompanionProactivity(mode) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) DeskBotColors.LimeTrackDim else Color.Transparent
+                                )
+                            ) {
+                                Text(
+                                    text = mode.displayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingSwitchRow(
+                        title = "React to Leave / Return",
+                        subtitle = "Notice absences >4.5s and greet normal or sudden pop-in returns naturally.",
+                        checked = uiState.settings.reactToAbsenceAndSuddenAppearance,
+                        onCheckedChange = onToggleReactAbsenceAppearance
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Empathetic Emotion Check-Ins",
+                        subtitle = "Respond gently after sustained (1.8s+) happy, frustrated, or sad expressions.",
+                        checked = uiState.settings.empatheticEmotionCheckIns,
+                        onCheckedChange = onToggleEmpatheticCheckIns
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Enable Local Phone Control",
+                        subtitle = "Allow DeskBot Live tools to adjust this phone's volume, media, torch, apps & navigation.",
+                        checked = uiState.settings.enableLocalPhoneControl,
+                        onCheckedChange = onToggleLocalPhoneControl
+                    )
+                }
+
+                SectionCard(title = "PHONE CONTROL PERMISSIONS") {
+                    PermissionRow(
+                        name = "DeskBot Accessibility Service (Tier 2 Nav)",
+                        granted = uiState.permissions.accessibilityEnabled,
+                        grantedLabel = "ENABLED",
+                        deniedLabel = "DISABLED",
+                        onGrant = onOpenAccessibilitySettings,
+                        onOpenSettings = onOpenAccessibilitySettings
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PermissionRow(
+                        name = "Modify System Settings (Brightness)",
+                        granted = uiState.permissions.writeSettingsGranted,
+                        grantedLabel = "GRANTED",
+                        deniedLabel = "WINDOW ONLY",
+                        onGrant = onOpenWriteSettingsPermission,
+                        onOpenSettings = onOpenWriteSettingsPermission
+                    )
+                }
             }
 
-            // Right Column: Encrypted Gemini API Key + Architecture status
+            // Right Column: Face Profiles, Encrypted Gemini API Key & Architecture status
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
@@ -180,6 +393,63 @@ fun SettingsScreen(
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
             ) {
+                SectionCard(title = "ENROLLED FACES (${uiState.enrolledFaces.size})") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = enrollNameDraft,
+                            onValueChange = { enrollNameDraft = it },
+                            singleLine = true,
+                            label = { Text("Enroll Name") },
+                            placeholder = { Text("e.g. Basant") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = DeskBotColors.LimeTrack,
+                                unfocusedBorderColor = DeskBotColors.BorderSubtle,
+                                focusedLabelColor = DeskBotColors.LimeTrack,
+                                cursorColor = DeskBotColors.LimeTrack
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = { onStartFaceEnrollment(enrollNameDraft) },
+                            enabled = enrollNameDraft.trim().isNotEmpty() && uiState.permissions.cameraGranted,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeskBotColors.LimeTrack,
+                                contentColor = DeskBotColors.BlackVoid
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Enroll", style = MaterialTheme.typography.labelMedium, color = Color.Black)
+                        }
+                    }
+                    if (uiState.enrolledFaces.isEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "No faces enrolled yet. Tap Enroll to capture 5 samples in live HUD.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DeskBotColors.TextSecondary
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            uiState.enrolledFaces.forEach { profile ->
+                                FaceProfileRow(
+                                    profile = profile,
+                                    onDelete = { onDeleteFaceProfile(profile.id) }
+                                )
+                            }
+                        }
+                    }
+                }
                 SectionCard(title = "GEMINI API CREDENTIALS") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -282,17 +552,142 @@ fun SettingsScreen(
 
                 SectionCard(title = "MODULAR SUBSYSTEM MAP") {
                     Text(
-                        text = "ACTIVE NOW:  core/config · vision (FaceLandmarker LIVE_STREAM)",
+                        text = "ACTIVE NOW:  core/config · vision (FACS Emotion) · voice (Low-Latency Live) · social · devicecontrol",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "STUBS READY: voice (Ph.3–4) · avatar (Ph.5) · smarthome (Ph.6) · hardware (Ph.10–12)",
+                        text = "STUBS READY: avatar (Ph.5 Pixel Face) · smarthome (Ph.6) · hardware (Ph.10–12)",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.TextSecondary
                     )
                 }
+            }
+        }
+    }
+
+    val editingGesture = renameTargetGesture
+    if (editingGesture != null) {
+        AlertDialog(
+            onDismissRequest = { renameTargetGesture = null },
+            containerColor = DeskBotColors.SurfaceDark,
+            title = {
+                Text("RENAME GESTURE", style = MaterialTheme.typography.titleMedium, color = DeskBotColors.LimeTrack)
+            },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Gesture Name") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = DeskBotColors.LimeTrack,
+                        unfocusedBorderColor = DeskBotColors.BorderSubtle,
+                        focusedLabelColor = DeskBotColors.LimeTrack,
+                        cursorColor = DeskBotColors.LimeTrack
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameCustomGesture(editingGesture.id, renameDraft)
+                        renameTargetGesture = null
+                    },
+                    enabled = renameDraft.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DeskBotColors.LimeTrack,
+                        contentColor = DeskBotColors.BlackVoid
+                    )
+                ) {
+                    Text("Save", color = Color.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetGesture = null }) {
+                    Text("Cancel", color = DeskBotColors.TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FaceProfileRow(
+    profile: FaceProfile,
+    onDelete: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(DeskBotColors.SurfaceElevated)
+            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(profile.name, style = MaterialTheme.typography.titleMedium, color = DeskBotColors.TextPrimary)
+            Text(
+                "${profile.embeddings.size} geometric samples",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.LimeTrack
+            )
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Filled.Delete,
+                contentDescription = "Delete ${profile.name}",
+                tint = DeskBotColors.CoralError,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CustomGestureRow(
+    gesture: CustomGesture,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(DeskBotColors.SurfaceElevated)
+            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(gesture.name.uppercase(), style = MaterialTheme.typography.titleMedium, color = DeskBotColors.TextPrimary)
+            Text(
+                "${gesture.handCount}-hand learned pose",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.LimeTrack
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            IconButton(onClick = onRename, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = "Rename ${gesture.name}",
+                    tint = DeskBotColors.TextPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = "Delete ${gesture.name}",
+                    tint = DeskBotColors.CoralError,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

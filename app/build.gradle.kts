@@ -37,8 +37,8 @@ android {
         applicationId = "com.deskbot.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-phase1"
+        versionCode = 5
+        versionName = "0.4.5-phase4.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -109,6 +109,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
 
     implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.okhttp)
     implementation(libs.androidx.security.crypto)
 
     testImplementation(libs.junit)

@@ -8,9 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * High-level abstraction over the CameraX + MediaPipe vision subsystem.
  *
- * Phase 1 provides live face tracking and normalized motor-offset telemetry;
- * Phase 2+ analyzers (hand landmarks, expression blendshapes) attach without
- * altering the UI or hardware contracts.
+ * Phase 1 provides live hybrid face/pose tracking and normalized motor-offset telemetry;
+ * Phase 2 adds dual-hand 10-finger tracking and facial behavior state.
  */
 interface VisionPipeline {
     val results: StateFlow<VisionResult>
@@ -25,6 +24,14 @@ interface VisionPipeline {
     fun switchCamera(): CameraLens
     fun updatePreviewSurface(previewView: PreviewView?)
     fun setBlendshapesEnabled(enabled: Boolean)
+    fun setHandTrackingEnabled(enabled: Boolean)
+    fun setGloveAssistedHandTracking(enabled: Boolean)
     fun attachHandTracker(analyzer: HandTrackerAnalyzer?)
+
+    // Phase 4: Low-data on-demand JPEG frame capture off the analysis thread
+    fun setVoiceSnapshotEnabled(enabled: Boolean)
+    fun requestImmediateVoiceSnapshot()
+    fun captureLatestJpegSnapshot(maxDimension: Int = 512, quality: Int = 65): ByteArray?
+
     fun release()
 }

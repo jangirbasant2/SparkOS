@@ -5,16 +5,25 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -29,31 +38,54 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import com.deskbot.app.core.config.CameraLens
+import com.deskbot.app.vision.gestures.GestureRecognizerEngine
+import com.deskbot.app.vision.recognition.FaceRecognitionTracker
+import com.deskbot.app.voice.VoiceGesturePromptBridge
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * CameraX + Hybrid MediaPipe (FaceLandmarker + PoseLandmarker Lite) vision pipeline.
- *
- * Targets 16:9 1280x720 HD analysis with `STRATEGY_KEEP_ONLY_LATEST` and
- * `OUTPUT_IMAGE_FORMAT_RGBA_8888`, transforms each frame into upright preview-aligned
- * orientation, and drives [HybridVisionCoordinator] synchronously on the analysis thread.
+ * Zero-queue, parallel CameraX + MediaPipe vision pipeline:
+ * - ImageAnalysis copies RGBA_8888 pixels into pre-allocated buffers (zero per-frame Bitmap
+ *   allocations) and closes `ImageProxy` immediately in `finally`.
+ * - FaceLandmarker, HandLandmarker (downscaled 480x270), and PoseLandmarker Lite (320x180,
+ *   throttled) run on independent single-thread executors gated by `isFaceBusy`, `isHandBusy`,
+ *   and `isPoseBusy` AtomicBooleans so stale frames are dropped immediately instead of queueing.
  */
 class CameraXVisionPipeline(
     context: Context,
-    initialLens: CameraLens = CameraLens.FRONT
+    initialLens: CameraLens = CameraLens.FRONT,
+    initialHandTrackingEnabled: Boolean = true,
+    initialGloveAssistedEnabled: Boolean = true,
+    faceRecognitionTracker: FaceRecognitionTracker? = null,
+    gestureRecognizerEngine: GestureRecognizerEngine? = null,
+    voiceGestureBridge: VoiceGesturePromptBridge? = null
 ) : VisionPipeline {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "DeskBot-VisionAnalysis").apply { priority = Thread.NORM_PRIORITY }
+
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskBot-ImageAnalysis").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }
+    private val faceExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskBot-FaceWorker").apply { priority = Thread.NORM_PRIORITY }
+    }
+    private val handExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskBot-HandWorker").apply { priority = Thread.NORM_PRIORITY }
+    }
+    private val poseExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskBot-PoseWorker").apply { priority = Thread.NORM_PRIORITY }
     }
 
     private val _results = MutableStateFlow(VisionResult())
@@ -74,27 +106,104 @@ class CameraXVisionPipeline(
 
     private var faceTracker: MediaPipeFaceTracker? = null
     private var poseTracker: MediaPipePoseTracker? = null
-    private var coordinator: HybridVisionCoordinator? = null
-    private var handTracker: HandTrackerAnalyzer? = null
+    private var handTracker: MediaPipeHandTracker? = null
+    private val coordinator = HybridVisionCoordinator(
+        faceRecognitionTracker = faceRecognitionTracker,
+        gestureRecognizerEngine = gestureRecognizerEngine,
+        voiceGestureBridge = voiceGestureBridge
+    )
+    private var customHandAnalyzer: HandTrackerAnalyzer? = null
 
-    private var blendshapesEnabled = false
+    @Volatile
+    private var blendshapesEnabled = true
+
+    @Volatile
+    private var handTrackingEnabled = initialHandTrackingEnabled
+
+    @Volatile
+    private var gloveAssistedEnabled = initialGloveAssistedEnabled
+
     private var mediaPipeInitError: String? = null
     private val isReleased = AtomicBoolean(false)
 
-    // Raw ImageAnalysis FPS diagnostics logged every 2 seconds under DeskBotVision
-    private var analysisWindowStartMs = 0L
-    private var analysisFramesInWindow = 0
+    // Strict drop-if-busy gates (zero frame queueing)
+    private val isFaceBusy = AtomicBoolean(false)
+    private val isHandBusy = AtomicBoolean(false)
+    private val isPoseBusy = AtomicBoolean(false)
 
-    // Single reusable upright bitmap on DeskBot-VisionAnalysis (VIDEO mode is synchronous),
-    // plus a compact downscaled bitmap for PoseLandmarker Lite (internal tensor is 256x256).
-    private var uprightBitmap: Bitmap? = null
-    private var poseScaledBitmap: Bitmap? = null
-    private val uprightCanvas = Canvas()
-    private val poseCanvas = Canvas()
-    private val posePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // Shared fast status for scheduling Face probe & Pose throttling
+    private val latestFaceCount = AtomicInteger(0)
+    private val latestPoseTargetCount = AtomicInteger(0)
+    private val latestHandSkeletonCount = AtomicInteger(0)
+    private val frameSequence = AtomicLong(0L)
+
+    @Volatile
+    private var latestArmFallbacks: List<HandDetectionData> = emptyList()
+    @Volatile
+    private var lastRoiRetryMs: Long = 0L
+    @Volatile
+    private var lastHandDispatchMs: Long = 0L
+
+    // Pre-allocated staging & per-worker bitmaps (owned exclusively while worker busy flag is true)
+    private var rawStagingBitmap: Bitmap? = null
+    private var packedRowBuffer: ByteBuffer? = null
+    private var rowCopyScratch: ByteArray? = null
+
+    private var faceWorkBitmap: Bitmap? = null
+    private val faceWorkCanvas = Canvas()
+    private val faceScalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val faceSrcRect = Rect()
+    private val faceDstRect = Rect()
+
+    private var handWorkBitmap: Bitmap? = null
+    private val handWorkCanvas = Canvas()
+    private val handScalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val handSrcRect = Rect()
+    private val handDstRect = Rect()
+
+    private var handRoiBitmap: Bitmap? = null
+    private val handRoiCanvas = Canvas()
+    private val handRoiMatrix = Matrix()
+    private val handRoiContrastPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    1.45f, 0f, 0f, 0f, -36f,
+                    0f, 1.45f, 0f, 0f, -36f,
+                    0f, 0f, 1.45f, 0f, -36f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+    }
+
+    private var poseWorkBitmap: Bitmap? = null
+    private val poseWorkCanvas = Canvas()
+    private val poseScalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val poseSrcRect = Rect()
     private val poseDstRect = Rect()
-    private val transformMatrix = Matrix()
+
+    // Phase 4: Low-data upright frame snapshot buffer (compressed off analysisExecutor)
+    private val voiceSnapshotEnabled = AtomicBoolean(false)
+    private val voiceSnapshotUrgent = AtomicBoolean(false)
+    private val voiceSnapshotLock = Any()
+    private var voiceSnapshotBitmap: Bitmap? = null
+    private var voiceCompressBuffer: Bitmap? = null
+    private val voiceSnapshotCanvas = Canvas()
+    private val voiceSnapshotMatrix = Matrix()
+    private val voiceSnapshotPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    // 2-second diagnostics counters under DeskBotVision
+    private val diagLock = Any()
+    private var diagWindowStartMs = 0L
+    private var diagCameraFrames = 0
+    private var diagFaceSamples = 0
+    private var diagFaceLatencySumMs = 0L
+    private var diagHandSamples = 0
+    private var diagHandLatencySumMs = 0L
+    private val skippedFaceFrames = AtomicLong(0L)
+    private val skippedHandFrames = AtomicLong(0L)
+    private val skippedPoseFrames = AtomicLong(0L)
 
     private val previewStreamObserver = Observer<PreviewView.StreamState> { streamState ->
         Log.i(TAG, "PreviewStreamState=$streamState (lens=${_activeLens.value.displayLabel})")
@@ -157,7 +266,10 @@ class CameraXVisionPipeline(
     override fun switchCamera(): CameraLens {
         val next = _activeLens.value.toggled()
         _activeLens.value = next
-        coordinator?.reset()
+        latestFaceCount.set(0)
+        latestHandSkeletonCount.set(0)
+        latestArmFallbacks = emptyList()
+        coordinator.reset()
         _results.value = VisionResult(isMirrored = next == CameraLens.FRONT)
         val owner = boundLifecycleOwner
         if (owner != null) {
@@ -183,14 +295,111 @@ class CameraXVisionPipeline(
         blendshapesEnabled = enabled
         faceTracker?.close()
         faceTracker = null
-        coordinator = null
         if (boundLifecycleOwner != null) {
             ensureTrackersInitialized()
         }
     }
 
+    override fun setHandTrackingEnabled(enabled: Boolean) {
+        if (handTrackingEnabled == enabled) return
+        handTrackingEnabled = enabled
+        if (!enabled) {
+            latestHandSkeletonCount.set(0)
+            coordinator.onHandsDetected(emptyList(), 0L, SystemClock.uptimeMillis())
+        }
+    }
+
+    override fun setGloveAssistedHandTracking(enabled: Boolean) {
+        gloveAssistedEnabled = enabled
+        if (!enabled) {
+            latestArmFallbacks = emptyList()
+        }
+    }
+
     override fun attachHandTracker(analyzer: HandTrackerAnalyzer?) {
-        handTracker = analyzer
+        customHandAnalyzer = analyzer
+    }
+
+    override fun setVoiceSnapshotEnabled(enabled: Boolean) {
+        voiceSnapshotEnabled.set(enabled)
+        if (enabled) {
+            voiceSnapshotUrgent.set(true)
+        }
+    }
+
+    override fun requestImmediateVoiceSnapshot() {
+        voiceSnapshotUrgent.set(true)
+    }
+
+    override fun captureLatestJpegSnapshot(maxDimension: Int, quality: Int): ByteArray? {
+        val copyBmp = synchronized(voiceSnapshotLock) {
+            val src = voiceSnapshotBitmap ?: return null
+            if (src.isRecycled) return null
+            val existing = voiceCompressBuffer
+            val buf = if (existing != null &&
+                !existing.isRecycled &&
+                existing.width == src.width &&
+                existing.height == src.height
+            ) {
+                existing
+            } else {
+                existing?.recycle()
+                Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+                    .also { voiceCompressBuffer = it }
+            }
+            Canvas(buf).drawBitmap(src, 0f, 0f, null)
+            buf
+        }
+        val bos = ByteArrayOutputStream(24 * 1024)
+        return if (copyBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(20, 95), bos)) {
+            bos.toByteArray()
+        } else {
+            null
+        }
+    }
+
+    private fun updateVoiceSnapshotBuffer(
+        staging: Bitmap,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ) {
+        val rawW = staging.width
+        val rawH = staging.height
+        val swap = rotationDegrees == 90 || rotationDegrees == 270
+        val uprightW = if (swap) rawH else rawW
+        val uprightH = if (swap) rawW else rawH
+        val scale = if (maxOf(uprightW, uprightH) > VOICE_SNAPSHOT_MAX_DIM) {
+            VOICE_SNAPSHOT_MAX_DIM.toFloat() / maxOf(uprightW, uprightH).toFloat()
+        } else {
+            1f
+        }
+        val dstW = (uprightW * scale).toInt().coerceAtLeast(1)
+        val dstH = (uprightH * scale).toInt().coerceAtLeast(1)
+
+        synchronized(voiceSnapshotLock) {
+            val existing = voiceSnapshotBitmap
+            val target = if (existing != null &&
+                !existing.isRecycled &&
+                existing.width == dstW &&
+                existing.height == dstH
+            ) {
+                existing
+            } else {
+                existing?.recycle()
+                Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+                    .also { voiceSnapshotBitmap = it }
+            }
+
+            voiceSnapshotMatrix.reset()
+            voiceSnapshotMatrix.postTranslate(-rawW * 0.5f, -rawH * 0.5f)
+            if (rotationDegrees != 0) voiceSnapshotMatrix.postRotate(rotationDegrees.toFloat())
+            if (mirrorHorizontally) voiceSnapshotMatrix.postScale(-1f, 1f)
+            voiceSnapshotMatrix.postTranslate(uprightW * 0.5f, uprightH * 0.5f)
+            voiceSnapshotMatrix.postScale(scale, scale)
+
+            voiceSnapshotCanvas.setBitmap(target)
+            voiceSnapshotCanvas.drawBitmap(staging, voiceSnapshotMatrix, voiceSnapshotPaint)
+        }
     }
 
     private fun attachStreamObserver(previewView: PreviewView) {
@@ -213,43 +422,53 @@ class CameraXVisionPipeline(
     }
 
     private fun ensureTrackersInitialized() {
-        if (coordinator != null) return
         mediaPipeInitError = null
 
-        val face = faceTracker ?: MediaPipeFaceTracker(
-            context = appContext,
-            outputBlendshapes = blendshapesEnabled,
-            maxFaces = 2
-        ).let { candidate ->
+        if (faceTracker == null) {
+            val candidate = MediaPipeFaceTracker(
+                context = appContext,
+                outputBlendshapes = blendshapesEnabled,
+                maxFaces = 2
+            )
             if (candidate.initialize()) {
-                candidate
+                faceTracker = candidate
             } else {
                 mediaPipeInitError = candidate.lastInitError ?: "Failed to load face_landmarker.task"
                 candidate.close()
-                null
             }
         }
-        faceTracker = face
 
-        val pose = poseTracker ?: MediaPipePoseTracker(
-            context = appContext,
-            maxPoses = 2
-        ).let { candidate ->
+        if (handTracker == null) {
+            val candidate = MediaPipeHandTracker(
+                context = appContext,
+                maxHands = 2
+            )
             if (candidate.initialize()) {
-                candidate
+                handTracker = candidate
             } else {
-                val poseErr = candidate.lastInitError ?: "Failed to load pose_landmarker_lite.task"
-                mediaPipeInitError = listOfNotNull(mediaPipeInitError, poseErr).joinToString(" | ")
+                val err = candidate.lastInitError ?: "Failed to load hand_landmarker.task"
+                mediaPipeInitError = listOfNotNull(mediaPipeInitError, err).joinToString(" | ")
                 candidate.close()
-                null
             }
         }
-        poseTracker = pose
 
-        coordinator = HybridVisionCoordinator(faceTracker = face, poseTracker = pose)
+        if (poseTracker == null) {
+            val candidate = MediaPipePoseTracker(
+                context = appContext,
+                maxPoses = 2
+            )
+            if (candidate.initialize()) {
+                poseTracker = candidate
+            } else {
+                val err = candidate.lastInitError ?: "Failed to load pose_landmarker_lite.task"
+                mediaPipeInitError = listOfNotNull(mediaPipeInitError, err).joinToString(" | ")
+                candidate.close()
+            }
+        }
+
         Log.i(
             TAG,
-            "HybridVisionCoordinator ready: face=${face?.activeDelegateLabel ?: "FAILED"}, pose=${pose?.activeDelegateLabel ?: "FAILED"}"
+            "Zero-Queue Pipeline ready: face=${faceTracker?.activeDelegateLabel ?: "FAILED"}, hand=${handTracker?.activeDelegateLabel ?: "FAILED"}, pose=${poseTracker?.activeDelegateLabel ?: "FAILED"}"
         )
     }
 
@@ -287,15 +506,18 @@ class CameraXVisionPipeline(
             )
             .build()
 
-        val analysis = ImageAnalysis.Builder()
+        val targetFpsRange = chooseSupportedFpsRange(lens)
+        val analysisBuilder = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
             .setResolutionSelector(analysisResolutionSelector)
             .setTargetRotation(currentRotation)
+        applyFpsRangeIfSupported(analysisBuilder, targetFpsRange)
+        val analysis = analysisBuilder
             .build()
             .also { useCase ->
                 useCase.setAnalyzer(analysisExecutor) { imageProxy ->
-                    analyzeFrame(imageProxy, lens == CameraLens.FRONT)
+                    analyzeFrameZeroQueue(imageProxy, lens == CameraLens.FRONT)
                 }
             }
 
@@ -303,9 +525,11 @@ class CameraXVisionPipeline(
         val useCases = mutableListOf<UseCase>(analysis)
         val preview = if (surfaceView != null) {
             attachStreamObserver(surfaceView)
-            Preview.Builder()
+            val previewBuilder = Preview.Builder()
                 .setResolutionSelector(previewResolutionSelector)
                 .setTargetRotation(currentRotation)
+            applyFpsRangeIfSupported(previewBuilder, targetFpsRange)
+            previewBuilder
                 .build()
                 .also { p ->
                     p.surfaceProvider = surfaceView.surfaceProvider
@@ -325,7 +549,7 @@ class CameraXVisionPipeline(
             val analysisRes = analysis.resolutionInfo?.resolution
             Log.i(
                 TAG,
-                "CameraX bound: lens=${lens.displayLabel}, previewRes=${previewRes?.width}x${previewRes?.height}, analysisRes=${analysisRes?.width}x${analysisRes?.height}, rotation=$currentRotation, face=${faceTracker?.activeDelegateLabel ?: "OFF"}, pose=${poseTracker?.activeDelegateLabel ?: "OFF"}"
+                "CameraX bound: lens=${lens.displayLabel}, previewRes=${previewRes?.width}x${previewRes?.height}, analysisRes=${analysisRes?.width}x${analysisRes?.height}, rotation=$currentRotation, delegates=[face=${faceTracker?.activeDelegateLabel ?: "OFF"}, hand=${handTracker?.activeDelegateLabel ?: "OFF"}, pose=${poseTracker?.activeDelegateLabel ?: "OFF"}]"
             )
 
             val initError = mediaPipeInitError
@@ -333,6 +557,7 @@ class CameraXVisionPipeline(
                 VisionPipelineState.Error("MediaPipe error: $initError")
             } else {
                 val delegateSummary = faceTracker?.activeDelegateLabel
+                    ?: handTracker?.activeDelegateLabel
                     ?: poseTracker?.activeDelegateLabel
                     ?: "NO-MP"
                 VisionPipelineState.Running(
@@ -346,173 +571,511 @@ class CameraXVisionPipeline(
         }
     }
 
-    private fun analyzeFrame(
+    private fun chooseSupportedFpsRange(lens: CameraLens): Range<Int>? {
+        return runCatching {
+            val camMgr = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val facing = if (lens == CameraLens.FRONT) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            val camId = camMgr.cameraIdList.firstOrNull { id ->
+                camMgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == facing
+            } ?: return@runCatching null
+            val ranges = camMgr.getCameraCharacteristics(camId)
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return@runCatching null
+            // Prefer ranges with high upper bound (24..30 FPS) and >=15 FPS floor so AE stays fluid
+            ranges
+                .filter { it.upper >= 24 && it.lower in 15..30 }
+                .maxWithOrNull(compareBy<Range<Int>> { it.lower }.thenBy { it.upper })
+        }.getOrNull()
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun <T> applyFpsRangeIfSupported(
+        builder: androidx.camera.core.ExtendableBuilder<T>,
+        range: Range<Int>?
+    ) {
+        if (range == null) return
+        runCatching {
+            Camera2Interop.Extender(builder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+        }
+    }
+
+    private fun analyzeFrameZeroQueue(
         imageProxy: ImageProxy,
         mirrorHorizontally: Boolean
     ) {
-        var rawBitmap: Bitmap? = null
-        var upright: Bitmap? = null
+        val captureMs = SystemClock.uptimeMillis()
+        val rawW = imageProxy.width
+        val rawH = imageProxy.height
+        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+
+        val staging: Bitmap
         try {
             if (isReleased.get()) return
-            logAnalysisFpsIfNeeded(imageProxy.width, imageProxy.height, imageProxy.imageInfo.rotationDegrees)
+            staging = copyRgbaImageProxyToStagingBitmap(imageProxy)
+        } catch (t: Throwable) {
+            Log.e(TAG, "ImageProxy RGBA copy failed", t)
+            return
+        } finally {
+            imageProxy.close()
+        }
 
-            val activeCoordinator = coordinator ?: return
-            val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            rawBitmap = imageProxy.toBitmap()
-            upright = toUprightPreviewBitmap(
-                source = rawBitmap,
+        val swapDimensions = rotationDegrees == 90 || rotationDegrees == 270
+        val uprightW = if (swapDimensions) rawH else rawW
+        val uprightH = if (swapDimensions) rawW else rawH
+
+        val previewInfo = previewUseCase?.resolutionInfo
+        val previewRes = previewInfo?.resolution
+        val previewRot = previewInfo?.rotationDegrees ?: 0
+        val previewSwap = previewRot == 90 || previewRot == 270
+        val previewUprightW = if (previewRes != null) {
+            if (previewSwap) previewRes.height else previewRes.width
+        } else {
+            0
+        }
+        val previewUprightH = if (previewRes != null) {
+            if (previewSwap) previewRes.width else previewRes.height
+        } else {
+            0
+        }
+
+        val seq = frameSequence.incrementAndGet()
+
+        // Capture upright compact snapshot for Phase 4 Gemini Live vision stream (0.0ms overhead when OFF)
+        if (voiceSnapshotEnabled.get() && (voiceSnapshotUrgent.compareAndSet(true, false) || seq % VOICE_SNAPSHOT_FRAME_STRIDE == 0L)) {
+            updateVoiceSnapshotBuffer(
+                staging = staging,
                 rotationDegrees = rotationDegrees,
                 mirrorHorizontally = mirrorHorizontally
             )
-            if (rawBitmap !== upright) {
-                rawBitmap.recycle()
-                rawBitmap = null
-            }
-
-            val previewInfo = previewUseCase?.resolutionInfo
-            val previewRes = previewInfo?.resolution
-            val previewRot = previewInfo?.rotationDegrees ?: 0
-            val previewSwap = previewRot == 90 || previewRot == 270
-            val previewUprightW = if (previewRes != null) {
-                if (previewSwap) previewRes.height else previewRes.width
-            } else {
-                0
-            }
-            val previewUprightH = if (previewRes != null) {
-                if (previewSwap) previewRes.width else previewRes.height
-            } else {
-                0
-            }
-
-            val mpImage = BitmapImageBuilder(upright).build()
-            val result = activeCoordinator.processFrame(
-                faceMpImage = mpImage,
-                poseMpImageProvider = {
-                    val poseBmp = toDownscaledPoseBitmap(upright)
-                    BitmapImageBuilder(poseBmp).build()
-                },
-                frameWidth = upright.width,
-                frameHeight = upright.height,
-                previewWidth = previewUprightW,
-                previewHeight = previewUprightH,
-                isMirrored = mirrorHorizontally
-            )
-            if (!isReleased.get()) {
-                _results.value = result
-            }
-            handTracker?.analyzeHandsAsync(mpImage, System.currentTimeMillis())
-        } catch (t: Throwable) {
-            Log.e(TAG, "Frame analysis exception", t)
-        } finally {
-            // If rawBitmap was returned directly without drawing into uprightBitmap, recycle it after sync inference
-            if (rawBitmap != null && !rawBitmap.isRecycled && rawBitmap !== uprightBitmap) {
-                rawBitmap.recycle()
-            }
-            imageProxy.close()
         }
+
+        // 1. Face Worker (downscaled 640x360, guarded by isFaceBusy; when locked in FULL-ROOM, probe every 8th frame)
+        val activeFaceTracker = faceTracker
+        val inFullRoomMode = latestFaceCount.get() == 0 && latestPoseTargetCount.get() > 0
+        val shouldRunFace = !inFullRoomMode || (seq % FACE_PROBE_IN_FULL_ROOM_INTERVAL == 0L)
+        if (activeFaceTracker != null && shouldRunFace) {
+            if (isFaceBusy.compareAndSet(false, true)) {
+                try {
+                    val faceBmp = downscaleIntoReusableBitmap(
+                        src = staging,
+                        existing = faceWorkBitmap,
+                        canvas = faceWorkCanvas,
+                        paint = faceScalePaint,
+                        srcRect = faceSrcRect,
+                        dstRect = faceDstRect,
+                        maxDimension = FACE_MAX_DIMENSION
+                    ).also { faceWorkBitmap = it }
+                    faceExecutor.execute {
+                        try {
+                            if (!isReleased.get()) {
+                                val mpImage = BitmapImageBuilder(faceBmp).build()
+                                val faces = activeFaceTracker.detect(mpImage, rotationDegrees, mirrorHorizontally)
+                                latestFaceCount.set(faces.size)
+                                val nowMs = SystemClock.uptimeMillis()
+                                val faceLatency = (nowMs - captureMs).coerceAtLeast(0L)
+                                coordinator.onFaceDetected(faces, faceLatency, nowMs)
+                                recordFaceSample(faceLatency)
+                                publishSnapshot(
+                                    uprightW = uprightW,
+                                    uprightH = uprightH,
+                                    previewW = previewUprightW,
+                                    previewH = previewUprightH,
+                                    isMirrored = mirrorHorizontally
+                                )
+                                customHandAnalyzer?.analyzeHandsAsync(mpImage, nowMs)
+                            }
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Face worker exception", t)
+                        } finally {
+                            isFaceBusy.set(false)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    isFaceBusy.set(false)
+                    Log.e(TAG, "Face dispatch failed", t)
+                }
+            } else {
+                skippedFaceFrames.incrementAndGet()
+            }
+        }
+
+        // 2. Hand Worker (downscaled 320x180, yielded between Face passes so Face keeps >=15 FPS)
+        val activeHandTracker = handTracker
+        val nowDispatchMs = SystemClock.uptimeMillis()
+        if (handTrackingEnabled && activeHandTracker != null && (nowDispatchMs - lastHandDispatchMs) >= HAND_DISPATCH_MIN_INTERVAL_MS) {
+            if (isHandBusy.compareAndSet(false, true)) {
+                lastHandDispatchMs = nowDispatchMs
+                try {
+                    val handBmp = downscaleIntoReusableBitmap(
+                        src = staging,
+                        existing = handWorkBitmap,
+                        canvas = handWorkCanvas,
+                        paint = handScalePaint,
+                        srcRect = handSrcRect,
+                        dstRect = handDstRect,
+                        maxDimension = HAND_MAX_DIMENSION
+                    ).also { handWorkBitmap = it }
+
+                    handExecutor.execute {
+                        try {
+                            if (!isReleased.get() && handTrackingEnabled) {
+                                val mpImage = BitmapImageBuilder(handBmp).build()
+                                var hands = activeHandTracker.detect(mpImage, rotationDegrees, mirrorHorizontally)
+                                latestHandSkeletonCount.set(hands.size)
+
+                                // Throttled contrast-enhanced ROI retry ONLY when 0 hands detected (avoids stalling active Face+Hand GPU)
+                                if (gloveAssistedEnabled && hands.isEmpty()) {
+                                    val nowRoi = SystemClock.uptimeMillis()
+                                    if (nowRoi - lastRoiRetryMs >= ROI_RETRY_COOLDOWN_MS) {
+                                        val missedWrist = findMissedPoseWristAnchor(hands, latestArmFallbacks)
+                                        if (missedWrist != null) {
+                                            lastRoiRetryMs = nowRoi
+                                            val roiHands = runWristRoiRetry(
+                                                tracker = activeHandTracker,
+                                                sourceRawBitmap = handBmp,
+                                                wristAnchor = missedWrist,
+                                                rotationDegrees = rotationDegrees,
+                                                mirrorHorizontally = mirrorHorizontally
+                                            )
+                                            if (roiHands.isNotEmpty()) {
+                                                hands = mergeDetectedHands(hands, roiHands)
+                                                latestHandSkeletonCount.set(hands.size)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val nowMs = SystemClock.uptimeMillis()
+                                val handLatency = (nowMs - captureMs).coerceAtLeast(0L)
+                                coordinator.onHandsDetected(hands, handLatency, nowMs)
+                                recordHandSample(handLatency)
+                                publishSnapshot(
+                                    uprightW = uprightW,
+                                    uprightH = uprightH,
+                                    previewW = previewUprightW,
+                                    previewH = previewUprightH,
+                                    isMirrored = mirrorHorizontally
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Hand worker exception", t)
+                        } finally {
+                            isHandBusy.set(false)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    isHandBusy.set(false)
+                    Log.e(TAG, "Hand dispatch failed", t)
+                }
+            } else {
+                skippedHandFrames.incrementAndGet()
+            }
+        }
+
+        // 3. Pose Worker (tiny 320x180, runs for FULL-ROOM when 0 faces OR every 3rd frame for glove wrist fallback)
+        val activePoseTracker = poseTracker
+        val needFullRoom = latestFaceCount.get() == 0
+        val needArmFallback = gloveAssistedEnabled && handTrackingEnabled &&
+            latestHandSkeletonCount.get() < 2 && (seq % POSE_ASSIST_FRAME_INTERVAL == 0L)
+
+        if (activePoseTracker != null && (needFullRoom || needArmFallback)) {
+            if (isPoseBusy.compareAndSet(false, true)) {
+                try {
+                    val poseBmp = downscaleIntoReusableBitmap(
+                        src = staging,
+                        existing = poseWorkBitmap,
+                        canvas = poseWorkCanvas,
+                        paint = poseScalePaint,
+                        srcRect = poseSrcRect,
+                        dstRect = poseDstRect,
+                        maxDimension = POSE_MAX_DIMENSION
+                    ).also { poseWorkBitmap = it }
+
+                    poseExecutor.execute {
+                        try {
+                            if (!isReleased.get()) {
+                                val mpImage = BitmapImageBuilder(poseBmp).build()
+                                val poseOutput = activePoseTracker.detect(mpImage, rotationDegrees, mirrorHorizontally)
+                                latestPoseTargetCount.set(poseOutput.fullRoomTargets.size)
+                                latestArmFallbacks = poseOutput.armFallbacks
+                                val nowMs = SystemClock.uptimeMillis()
+                                coordinator.onPoseDetected(poseOutput, nowMs)
+                                publishSnapshot(
+                                    uprightW = uprightW,
+                                    uprightH = uprightH,
+                                    previewW = previewUprightW,
+                                    previewH = previewUprightH,
+                                    isMirrored = mirrorHorizontally
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Pose worker exception", t)
+                        } finally {
+                            isPoseBusy.set(false)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    isPoseBusy.set(false)
+                    Log.e(TAG, "Pose dispatch failed", t)
+                }
+            } else {
+                skippedPoseFrames.incrementAndGet()
+            }
+        }
+
+        recordCameraFrameAndLogSummary(rawW, rawH, rotationDegrees)
     }
 
-    private fun logAnalysisFpsIfNeeded(width: Int, height: Int, rotationDegrees: Int) {
-        val nowMs = SystemClock.uptimeMillis()
-        if (analysisWindowStartMs == 0L) {
-            analysisWindowStartMs = nowMs
-            analysisFramesInWindow = 1
-            return
-        }
-        analysisFramesInWindow++
-        val elapsedMs = nowMs - analysisWindowStartMs
-        if (elapsedMs >= LOG_INTERVAL_MS) {
-            val fps = (analysisFramesInWindow * 1000f) / elapsedMs.toFloat()
-            Log.i(
-                TAG,
-                String.format(
-                    Locale.US,
-                    "ImageAnalysis stream: %.1f FPS (res=%dx%d, rot=%ddeg)",
-                    fps,
-                    width,
-                    height,
-                    rotationDegrees
-                )
-            )
-            analysisWindowStartMs = nowMs
-            analysisFramesInWindow = 0
-        }
+    private fun publishSnapshot(
+        uprightW: Int,
+        uprightH: Int,
+        previewW: Int,
+        previewH: Int,
+        isMirrored: Boolean
+    ) {
+        if (isReleased.get()) return
+        val snapshot = coordinator.buildSnapshot(
+            handTrackingEnabled = handTrackingEnabled,
+            gloveAssistEnabled = gloveAssistedEnabled,
+            faceDelegate = faceTracker?.activeDelegateLabel ?: "OFF",
+            handDelegate = handTracker?.activeDelegateLabel ?: "OFF",
+            poseDelegate = poseTracker?.activeDelegateLabel ?: "OFF",
+            frameWidth = uprightW,
+            frameHeight = uprightH,
+            previewWidth = previewW,
+            previewHeight = previewH,
+            isMirrored = isMirrored
+        )
+        _results.value = snapshot
     }
 
-    /**
-     * Rotates the raw CameraX frame clockwise by [rotationDegrees] into upright landscape display
-     * orientation, and applies horizontal mirroring for the front camera so MediaPipe receives
-     * frames matching `PreviewView` pixel-for-pixel.
-     */
-    private fun toUprightPreviewBitmap(
-        source: Bitmap,
-        rotationDegrees: Int,
-        mirrorHorizontally: Boolean
-    ): Bitmap {
-        val srcW = source.width
-        val srcH = source.height
-        val swapDimensions = rotationDegrees == 90 || rotationDegrees == 270
-        val targetW = if (swapDimensions) srcH else srcW
-        val targetH = if (swapDimensions) srcW else srcH
+    private fun copyRgbaImageProxyToStagingBitmap(imageProxy: ImageProxy): Bitmap {
+        val w = imageProxy.width
+        val h = imageProxy.height
+        val plane = imageProxy.planes[0]
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        val expectedRowBytes = w * 4
 
-        if (rotationDegrees == 0 && !mirrorHorizontally) {
-            return source
-        }
-
-        val existing = uprightBitmap
-        val target = if (existing != null && existing.width == targetW && existing.height == targetH && !existing.isRecycled) {
+        val existing = rawStagingBitmap
+        val target = if (existing != null && existing.width == w && existing.height == h && !existing.isRecycled) {
             existing
         } else {
             existing?.recycle()
-            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).also {
-                uprightBitmap = it
-            }
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { rawStagingBitmap = it }
         }
 
-        transformMatrix.reset()
-        transformMatrix.postTranslate(-srcW * 0.5f, -srcH * 0.5f)
-        if (rotationDegrees != 0) {
-            transformMatrix.postRotate(rotationDegrees.toFloat())
+        buffer.rewind()
+        if (rowStride == expectedRowBytes) {
+            target.copyPixelsFromBuffer(buffer)
+            return target
         }
-        if (mirrorHorizontally) {
-            transformMatrix.postScale(-1f, 1f)
-        }
-        transformMatrix.postTranslate(targetW * 0.5f, targetH * 0.5f)
 
-        uprightCanvas.setBitmap(target)
-        uprightCanvas.drawBitmap(source, transformMatrix, null)
+        val totalBytes = expectedRowBytes * h
+        val packed = packedRowBuffer?.takeIf { it.capacity() >= totalBytes }
+            ?: ByteBuffer.allocateDirect(totalBytes).also { packedRowBuffer = it }
+        val scratch = rowCopyScratch?.takeIf { it.size >= expectedRowBytes }
+            ?: ByteArray(expectedRowBytes).also { rowCopyScratch = it }
+
+        packed.clear()
+        for (row in 0 until h) {
+            buffer.position(row * rowStride)
+            buffer.get(scratch, 0, expectedRowBytes)
+            packed.put(scratch, 0, expectedRowBytes)
+        }
+        packed.rewind()
+        target.copyPixelsFromBuffer(packed)
         return target
     }
 
-    /**
-     * Downscales the upright 1280x720 frame to ~480px wide for PoseLandmarker Lite
-     * (whose internal network input is 256x256), cutting memory copy & inference time
-     * while preserving exact normalized [0, 1] coordinates.
-     */
-    private fun toDownscaledPoseBitmap(upright: Bitmap): Bitmap {
-        val srcW = upright.width
-        val srcH = upright.height
-        if (srcW <= POSE_MAX_DIMENSION && srcH <= POSE_MAX_DIMENSION) {
-            return upright
+    private fun downscaleIntoReusableBitmap(
+        src: Bitmap,
+        existing: Bitmap?,
+        canvas: Canvas,
+        paint: Paint,
+        srcRect: Rect,
+        dstRect: Rect,
+        maxDimension: Int
+    ): Bitmap {
+        val srcW = src.width
+        val srcH = src.height
+        val scale = if (maxOf(srcW, srcH) > maxDimension) {
+            maxDimension.toFloat() / maxOf(srcW, srcH).toFloat()
+        } else {
+            1f
         }
-        val scale = POSE_MAX_DIMENSION.toFloat() / maxOf(srcW, srcH).toFloat()
         val dstW = (srcW * scale).toInt().coerceAtLeast(1)
         val dstH = (srcH * scale).toInt().coerceAtLeast(1)
 
-        val existing = poseScaledBitmap
         val target = if (existing != null && existing.width == dstW && existing.height == dstH && !existing.isRecycled) {
             existing
         } else {
             existing?.recycle()
-            Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also {
-                poseScaledBitmap = it
+            Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        }
+        srcRect.set(0, 0, srcW, srcH)
+        dstRect.set(0, 0, dstW, dstH)
+        canvas.setBitmap(target)
+        canvas.drawBitmap(src, srcRect, dstRect, paint)
+        return target
+    }
+
+    private fun findMissedPoseWristAnchor(
+        detectedHands: List<HandDetectionData>,
+        poseFallbacks: List<HandDetectionData>
+    ): NormalizedPoint? {
+        for (fallback in poseFallbacks) {
+            val alreadyLocked = detectedHands.any { existing ->
+                existing.handedness != Handedness.UNKNOWN && existing.handedness == fallback.handedness
+            }
+            if (!alreadyLocked) {
+                val pt = fallback.palmPointerPoint ?: fallback.wristPoint
+                // Only spend an ROI contrast retry when the hand is actively raised inside frame bounds
+                if (pt != null && pt.y < 0.85f && pt.x in 0.05f..0.95f) {
+                    return NormalizedPoint(pt.x, pt.y)
+                }
             }
         }
-        poseSrcRect.set(0, 0, srcW, srcH)
-        poseDstRect.set(0, 0, dstW, dstH)
-        poseCanvas.setBitmap(target)
-        poseCanvas.drawBitmap(upright, poseSrcRect, poseDstRect, posePaint)
-        return target
+        return null
+    }
+
+    private fun runWristRoiRetry(
+        tracker: MediaPipeHandTracker,
+        sourceRawBitmap: Bitmap,
+        wristAnchor: NormalizedPoint,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ): List<HandDetectionData> {
+        val rawW = sourceRawBitmap.width
+        val rawH = sourceRawBitmap.height
+        val swap = rotationDegrees == 90 || rotationDegrees == 270
+        val uprightW = if (swap) rawH else rawW
+        val uprightH = if (swap) rawW else rawH
+
+        val crop = CoordinateMapper.computeWristRoiCropRect(wristAnchor, uprightW, uprightH) ?: return emptyList()
+        val roiBmp = handRoiBitmap?.takeIf { !it.isRecycled }
+            ?: Bitmap.createBitmap(ROI_SIZE, ROI_SIZE, Bitmap.Config.ARGB_8888).also { handRoiBitmap = it }
+
+        handRoiMatrix.reset()
+        handRoiMatrix.postTranslate(-rawW * 0.5f, -rawH * 0.5f)
+        if (rotationDegrees != 0) handRoiMatrix.postRotate(rotationDegrees.toFloat())
+        if (mirrorHorizontally) handRoiMatrix.postScale(-1f, 1f)
+        handRoiMatrix.postTranslate(uprightW * 0.5f, uprightH * 0.5f)
+        handRoiMatrix.postTranslate(-crop.left.toFloat(), -crop.top.toFloat())
+        handRoiMatrix.postScale(ROI_SIZE / crop.width.toFloat(), ROI_SIZE / crop.height.toFloat())
+
+        handRoiCanvas.setBitmap(roiBmp)
+        handRoiCanvas.drawBitmap(sourceRawBitmap, handRoiMatrix, handRoiContrastPaint)
+
+        val roiMpImage = BitmapImageBuilder(roiBmp).build()
+        return tracker.detectInUprightRoi(
+            roiMpImage = roiMpImage,
+            crop = crop,
+            uprightFrameWidth = uprightW,
+            uprightFrameHeight = uprightH,
+            isMirrored = mirrorHorizontally
+        )
+    }
+
+    private fun mergeDetectedHands(
+        base: List<HandDetectionData>,
+        roiHands: List<HandDetectionData>
+    ): List<HandDetectionData> {
+        val merged = ArrayList(base)
+        for (h in roiHands) {
+            if (merged.size >= 2) break
+            val duplicate = merged.any { existing ->
+                existing.handedness != Handedness.UNKNOWN && existing.handedness == h.handedness
+            }
+            if (!duplicate) {
+                merged.add(h.copy(handIndex = merged.size))
+            }
+        }
+        return merged
+    }
+
+    private fun recordFaceSample(latencyMs: Long) {
+        synchronized(diagLock) {
+            diagFaceSamples++
+            diagFaceLatencySumMs += latencyMs
+        }
+    }
+
+    private fun recordHandSample(latencyMs: Long) {
+        synchronized(diagLock) {
+            diagHandSamples++
+            diagHandLatencySumMs += latencyMs
+        }
+    }
+
+    private fun recordCameraFrameAndLogSummary(rawW: Int, rawH: Int, rotationDegrees: Int) {
+        val nowMs = SystemClock.uptimeMillis()
+        synchronized(diagLock) {
+            if (diagWindowStartMs == 0L) {
+                diagWindowStartMs = nowMs
+                diagCameraFrames = 1
+                return
+            }
+            diagCameraFrames++
+            val elapsedMs = nowMs - diagWindowStartMs
+            if (elapsedMs >= LOG_INTERVAL_MS) {
+                val camFps = (diagCameraFrames * 1000f) / elapsedMs.toFloat()
+                val faceFps = (diagFaceSamples * 1000f) / elapsedMs.toFloat()
+                val handFps = (diagHandSamples * 1000f) / elapsedMs.toFloat()
+                val avgFaceMs = if (diagFaceSamples > 0) diagFaceLatencySumMs / diagFaceSamples else 0L
+                val avgHandMs = if (diagHandSamples > 0) diagHandLatencySumMs / diagHandSamples else 0L
+                val skipF = skippedFaceFrames.getAndSet(0L)
+                val skipH = skippedHandFrames.getAndSet(0L)
+                val skipP = skippedPoseFrames.getAndSet(0L)
+
+                val snap = _results.value.telemetry
+                Log.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "Summary (res=%dx%d, rot=%d): camFPS=%.1f, faceFPS=%.1f, handFPS=%.1f, avgFaceMs=%d, avgHandMs=%d, skipped(F/H/P)=%d/%d/%d, delegates=[F:%s H:%s P:%s] | %s id=%s expr=%s attn=%s gesture=%s off=(%+.2f,%+.2f) mouth=%s(%.2f) hands=%d(L:%d R:%d TOT:%d)",
+                        rawW,
+                        rawH,
+                        rotationDegrees,
+                        camFps,
+                        faceFps,
+                        handFps,
+                        avgFaceMs,
+                        avgHandMs,
+                        skipF,
+                        skipH,
+                        skipP,
+                        faceTracker?.activeDelegateLabel ?: "OFF",
+                        handTracker?.activeDelegateLabel ?: "OFF",
+                        poseTracker?.activeDelegateLabel ?: "OFF",
+                        snap.trackingMode.hudLabel,
+                        snap.recognizedFace.displayLabel,
+                        snap.faceBehavior.expression.name,
+                        snap.faceBehavior.attention.hudLabel,
+                        snap.activeGesture?.label ?: "NONE",
+                        snap.offsetX,
+                        snap.offsetY,
+                        snap.faceBehavior.mouthState.name,
+                        snap.faceBehavior.jawOpen,
+                        snap.handSummary.handCount,
+                        snap.handSummary.leftRaisedCount,
+                        snap.handSummary.rightRaisedCount,
+                        snap.handSummary.totalRaisedCount
+                    )
+                )
+
+                diagWindowStartMs = nowMs
+                diagCameraFrames = 0
+                diagFaceSamples = 0
+                diagFaceLatencySumMs = 0L
+                diagHandSamples = 0
+                diagHandLatencySumMs = 0L
+            }
+        }
     }
 
     private fun currentDisplayRotation(): Int {
@@ -542,16 +1105,37 @@ class CameraXVisionPipeline(
         faceTracker = null
         poseTracker?.close()
         poseTracker = null
-        coordinator = null
         handTracker?.close()
         handTracker = null
+        customHandAnalyzer?.close()
+        customHandAnalyzer = null
+
         analysisExecutor.execute {
-            uprightBitmap?.recycle()
-            uprightBitmap = null
-            poseScaledBitmap?.recycle()
-            poseScaledBitmap = null
+            rawStagingBitmap?.recycle()
+            rawStagingBitmap = null
+            packedRowBuffer = null
+            rowCopyScratch = null
+            faceWorkBitmap?.recycle()
+            faceWorkBitmap = null
+            handWorkBitmap?.recycle()
+            handWorkBitmap = null
+            poseWorkBitmap?.recycle()
+            poseWorkBitmap = null
+        }
+        handExecutor.execute {
+            handRoiBitmap?.recycle()
+            handRoiBitmap = null
+        }
+        synchronized(voiceSnapshotLock) {
+            voiceSnapshotBitmap?.recycle()
+            voiceSnapshotBitmap = null
+            voiceCompressBuffer?.recycle()
+            voiceCompressBuffer = null
         }
         analysisExecutor.shutdown()
+        faceExecutor.shutdown()
+        handExecutor.shutdown()
+        poseExecutor.shutdown()
     }
 
     companion object {
@@ -559,6 +1143,15 @@ class CameraXVisionPipeline(
         private const val LOG_INTERVAL_MS = 2_000L
         private const val TARGET_ANALYSIS_WIDTH = 1280
         private const val TARGET_ANALYSIS_HEIGHT = 720
-        private const val POSE_MAX_DIMENSION = 480
+        private const val FACE_MAX_DIMENSION = 512
+        private const val HAND_MAX_DIMENSION = 320
+        private const val POSE_MAX_DIMENSION = 256
+        private const val FACE_PROBE_IN_FULL_ROOM_INTERVAL = 8L
+        private const val POSE_ASSIST_FRAME_INTERVAL = 8L
+        private const val HAND_DISPATCH_MIN_INTERVAL_MS = 100L
+        private const val ROI_SIZE = 224
+        private const val ROI_RETRY_COOLDOWN_MS = 1_100L
+        private const val VOICE_SNAPSHOT_MAX_DIM = 512
+        private const val VOICE_SNAPSHOT_FRAME_STRIDE = 12L
     }
 }

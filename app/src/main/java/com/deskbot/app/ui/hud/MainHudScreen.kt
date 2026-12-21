@@ -5,6 +5,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,25 +18,41 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,11 +67,20 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.CameraLens
+import com.deskbot.app.devicecontrol.PhoneActionToast
+import com.deskbot.app.social.SocialStateSnapshot
 import com.deskbot.app.ui.DeskBotUiState
 import com.deskbot.app.ui.theme.DeskBotColors
+import com.deskbot.app.vision.MouthState
 import com.deskbot.app.vision.TrackingMode
+import com.deskbot.app.vision.TrackingSource
 import com.deskbot.app.vision.TrackingTelemetry
 import com.deskbot.app.vision.VisionPipelineState
+import com.deskbot.app.vision.gestures.GestureFeatureVector
+import com.deskbot.app.vision.gestures.GestureMatch
+import com.deskbot.app.vision.recognition.FaceEnrollmentState
+import com.deskbot.app.voice.VoiceLiveSnapshot
+import com.deskbot.app.voice.VoiceState
 import java.util.Locale
 
 @Composable
@@ -64,12 +90,23 @@ fun MainHudScreen(
     onUpdatePreviewSurface: (PreviewView?) -> Unit,
     onSwitchCamera: () -> Unit,
     onTogglePreview: () -> Unit,
+    onToggleLiveVoice: () -> Unit,
+    onToggleVoiceMute: () -> Unit,
+    onDismissVoiceBanner: () -> Unit,
     onOpenSettings: () -> Unit,
+    onStartFaceEnrollment: (String) -> Unit,
+    onCancelFaceEnrollment: () -> Unit,
+    onSaveCustomGesture: (String, GestureFeatureVector) -> Unit,
+    onDismissUnknownGesturePrompt: () -> Unit,
     onRequestCameraPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    var showEnrollDialog by remember { mutableStateOf(false) }
+    var enrollNameDraft by remember { mutableStateOf("") }
+    var pendingTeachSignature by remember { mutableStateOf<GestureFeatureVector?>(null) }
+    var teachGestureNameDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(uiState.permissions.cameraGranted, lifecycleOwner) {
         if (uiState.permissions.cameraGranted) {
@@ -93,7 +130,11 @@ fun MainHudScreen(
                     onPreviewReady = onUpdatePreviewSurface,
                     onPreviewDisposed = { onUpdatePreviewSurface(null) }
                 )
-                TrackingOverlay(visionResult = uiState.visionResult)
+                TrackingOverlay(
+                    visionResult = uiState.visionResult,
+                    showFaceContours = uiState.settings.showFaceContours,
+                    enableHandTracking = uiState.settings.enableHandTracking
+                )
             } else {
                 StandbyTrackingScreen(
                     telemetry = uiState.visionResult.telemetry,
@@ -102,18 +143,63 @@ fun MainHudScreen(
             }
         }
 
-        // Top-left status badge
-        HudTopStatusBar(
-            lens = uiState.settings.preferredCameraLens,
-            pipelineState = uiState.pipelineState,
-            telemetry = uiState.visionResult.telemetry,
-            hasApiKey = uiState.settings.hasGeminiApiKey,
-            apiKeyStatus = uiState.apiKeyStatus,
+        // Top-left status badge + Phase 2–3 expression, identity, gesture & hand readout bar
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .safeDrawingPadding()
                 .padding(14.dp)
-        )
+        ) {
+            HudTopStatusBar(
+                lens = uiState.settings.preferredCameraLens,
+                pipelineState = uiState.pipelineState,
+                telemetry = uiState.visionResult.telemetry,
+                hasApiKey = uiState.settings.hasGeminiApiKey,
+                apiKeyStatus = uiState.apiKeyStatus
+            )
+            if (uiState.permissions.cameraGranted) {
+                Phase2StatusBar(
+                    telemetry = uiState.visionResult.telemetry,
+                    socialState = uiState.socialState,
+                    voiceLive = uiState.voiceLive,
+                    voiceState = uiState.voiceState,
+                    handTrackingEnabled = uiState.settings.enableHandTracking,
+                    showLatencyTelemetry = uiState.settings.showMotorTelemetry
+                )
+            }
+            uiState.visionResult.telemetry.activeGesture?.let { gesture ->
+                ActiveGestureBadge(gesture = gesture)
+            }
+            if (uiState.voiceState != VoiceState.OFFLINE) {
+                VoiceStatusPulsePill(
+                    voiceState = uiState.voiceState,
+                    voiceLive = uiState.voiceLive
+                )
+            }
+        }
+
+        // Top-center active face enrollment progress banner OR Phone Control 2.5s toast
+        val enroll = uiState.enrollmentState
+        val actionToast = uiState.phoneActionToast
+        if (enroll.isActive || (enroll.capturedSamples >= enroll.requiredSamples && enroll.targetName.isNotEmpty())) {
+            EnrollmentStatusBanner(
+                state = enroll,
+                onCancel = onCancelFaceEnrollment,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 14.dp)
+            )
+        } else if (actionToast != null) {
+            PhoneActionToastPill(
+                toast = actionToast,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 14.dp)
+            )
+        }
 
         // Visible runtime error banner if camera or MediaPipe encounters an error
         val errorState = uiState.pipelineState as? VisionPipelineState.Error
@@ -123,15 +209,82 @@ fun MainHudScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
-                    .padding(top = 60.dp, start = 20.dp, end = 90.dp)
+                    .padding(top = 70.dp, start = 20.dp, end = 90.dp)
             )
         }
 
-        // Bottom-left telemetry panel when preview is visible and telemetry enabled
-        if (uiState.permissions.cameraGranted &&
+        // Missing Gemini API Key or Voice Error inline banner with shortcut to Settings
+        val voiceError = uiState.voiceLive.errorMessage
+        if (uiState.showVoiceMissingKeyBanner || voiceError != null) {
+            VoiceActionBanner(
+                message = if (uiState.showVoiceMissingKeyBanner) {
+                    "Add a Gemini API key in Settings to start Live Voice."
+                } else {
+                    voiceError.orEmpty()
+                },
+                showSettingsShortcut = uiState.showVoiceMissingKeyBanner || !uiState.settings.hasGeminiApiKey,
+                onOpenSettings = {
+                    onDismissVoiceBanner()
+                    onOpenSettings()
+                },
+                onDismiss = onDismissVoiceBanner,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 18.dp, start = 20.dp, end = 90.dp)
+            )
+        }
+
+        // Bottom-center live subtitles (when Live captions enabled) OR offline Unknown Gesture TAP TO TEACH pill
+        val unknownPrompt = uiState.unknownGesturePrompt
+        val offlineTeachPrompt = if (
+            unknownPrompt != null &&
+            pendingTeachSignature == null &&
+            (!uiState.voiceState.isConnected || !uiState.settings.askOutLoudOnUnknownGestures)
+        ) {
+            unknownPrompt
+        } else {
+            null
+        }
+        val showTelemetryBox = uiState.permissions.cameraGranted &&
             uiState.settings.showCameraOverlay &&
             uiState.settings.showMotorTelemetry
+        val hasCaptions = uiState.settings.showLiveVoiceCaptions &&
+            (uiState.voiceLive.userCaption.isNotBlank() || uiState.voiceLive.assistantCaption.isNotBlank())
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .align(if (showTelemetryBox) Alignment.BottomEnd else Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(
+                    start = if (showTelemetryBox) 268.dp else 24.dp,
+                    end = 82.dp,
+                    bottom = 14.dp
+                )
         ) {
+            if (hasCaptions) {
+                LiveVoiceCaptionBar(
+                    userCaption = uiState.voiceLive.userCaption,
+                    assistantCaption = uiState.voiceLive.assistantCaption
+                )
+            }
+            if (offlineTeachPrompt != null) {
+                UnknownGestureTeachPill(
+                    handCount = offlineTeachPrompt.handCount,
+                    onTeachClick = {
+                        pendingTeachSignature = offlineTeachPrompt.signature
+                        teachGestureNameDraft = ""
+                        onDismissUnknownGesturePrompt()
+                    },
+                    onDismiss = onDismissUnknownGesturePrompt
+                )
+            }
+        }
+
+        // Bottom-left telemetry panel when preview is visible and telemetry enabled
+        if (showTelemetryBox) {
             MotorTelemetryPanel(
                 telemetry = uiState.visionResult.telemetry,
                 modifier = Modifier
@@ -146,13 +299,129 @@ fun MainHudScreen(
             showPreview = uiState.settings.showCameraOverlay,
             activeLens = uiState.settings.preferredCameraLens,
             cameraReady = uiState.permissions.cameraGranted,
+            isEnrolling = uiState.enrollmentState.isActive,
+            voiceState = uiState.voiceState,
+            isVoiceMuted = uiState.voiceLive.isMuted,
+            onToggleLiveVoice = onToggleLiveVoice,
+            onToggleVoiceMute = onToggleVoiceMute,
             onOpenSettings = onOpenSettings,
             onSwitchCamera = onSwitchCamera,
             onTogglePreview = onTogglePreview,
+            onStartEnrollClick = {
+                enrollNameDraft = ""
+                showEnrollDialog = true
+            },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .safeDrawingPadding()
                 .padding(end = 14.dp)
+        )
+    }
+
+    if (showEnrollDialog) {
+        AlertDialog(
+            onDismissRequest = { showEnrollDialog = false },
+            containerColor = DeskBotColors.SurfaceDark,
+            title = {
+                Text("ENROLL FACE PROFILE", style = MaterialTheme.typography.titleMedium, color = DeskBotColors.LimeTrack)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter a name, look straight at the camera, and DeskBot will capture 5 geometric samples.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeskBotColors.TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = enrollNameDraft,
+                        onValueChange = { enrollNameDraft = it },
+                        singleLine = true,
+                        label = { Text("Name") },
+                        placeholder = { Text("e.g. Basant") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DeskBotColors.LimeTrack,
+                            unfocusedBorderColor = DeskBotColors.BorderSubtle,
+                            focusedLabelColor = DeskBotColors.LimeTrack,
+                            cursorColor = DeskBotColors.LimeTrack
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onStartFaceEnrollment(enrollNameDraft)
+                        showEnrollDialog = false
+                    },
+                    enabled = enrollNameDraft.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DeskBotColors.LimeTrack,
+                        contentColor = DeskBotColors.BlackVoid
+                    )
+                ) {
+                    Text("Start", color = Color.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEnrollDialog = false }) {
+                    Text("Cancel", color = DeskBotColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    val teachSig = pendingTeachSignature
+    if (teachSig != null) {
+        AlertDialog(
+            onDismissRequest = { pendingTeachSignature = null },
+            containerColor = DeskBotColors.SurfaceDark,
+            title = {
+                Text("TEACH CUSTOM GESTURE", style = MaterialTheme.typography.titleMedium, color = DeskBotColors.LimeTrack)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Name this captured ${if (teachSig.handCount == 2) "2-hand" else "1-hand"} pose. Making this pose again will recognize it immediately.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeskBotColors.TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = teachGestureNameDraft,
+                        onValueChange = { teachGestureNameDraft = it },
+                        singleLine = true,
+                        label = { Text("Gesture Label") },
+                        placeholder = { Text("e.g. SALUTE, SHAKA") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DeskBotColors.LimeTrack,
+                            unfocusedBorderColor = DeskBotColors.BorderSubtle,
+                            focusedLabelColor = DeskBotColors.LimeTrack,
+                            cursorColor = DeskBotColors.LimeTrack
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveCustomGesture(teachGestureNameDraft, teachSig)
+                        pendingTeachSignature = null
+                    },
+                    enabled = teachGestureNameDraft.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DeskBotColors.LimeTrack,
+                        contentColor = DeskBotColors.BlackVoid
+                    )
+                ) {
+                    Text("Save Gesture", color = Color.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTeachSignature = null }) {
+                    Text("Cancel", color = DeskBotColors.TextSecondary)
+                }
+            }
         )
     }
 }
@@ -227,7 +496,7 @@ private fun HudTopStatusBar(
                 .background(statusDotColor)
         )
         Text(
-            text = "DESKBOT PH.1",
+            text = "DESKBOT PH.4.5",
             style = MaterialTheme.typography.labelMedium,
             color = DeskBotColors.TextPrimary
         )
@@ -285,24 +554,261 @@ private fun HudTopStatusBar(
 }
 
 @Composable
+private fun Phase2StatusBar(
+    telemetry: TrackingTelemetry,
+    socialState: SocialStateSnapshot,
+    voiceLive: VoiceLiveSnapshot,
+    voiceState: VoiceState,
+    handTrackingEnabled: Boolean,
+    showLatencyTelemetry: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val mouthColor = when (telemetry.faceBehavior.mouthState) {
+        MouthState.TALKING -> DeskBotColors.LimeTrack
+        MouthState.OPEN -> DeskBotColors.AmberWarn
+        MouthState.IDLE -> DeskBotColors.TextSecondary
+    }
+    val summary = telemetry.handSummary
+    val leftTag = if (summary.leftSource == TrackingSource.WRIST_FALLBACK) "L:W" else "L:${summary.leftRaisedCount}"
+    val rightTag = if (summary.rightSource == TrackingSource.WRIST_FALLBACK) "R:W" else "R:${summary.rightRaisedCount}"
+    val handsText = if (handTrackingEnabled) {
+        "HANDS: ${summary.handCount} ($leftTag $rightTag)"
+    } else {
+        "HANDS: OFF"
+    }
+    val handsColor = when {
+        !handTrackingEnabled -> DeskBotColors.TextSecondary
+        summary.handCount > 0 -> DeskBotColors.LimeTrack
+        else -> DeskBotColors.TextPrimary
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "EMOTION: ${telemetry.faceBehavior.sustainedEmotion.name}",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.LimeTrack
+            )
+            Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
+            Text(
+                text = "SOCIAL: ${socialState.presenceState.name}",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.TextPrimary
+            )
+            Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
+            Text(
+                text = "ID: ${telemetry.recognizedFace.displayLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (telemetry.recognizedFace.isKnown) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary
+            )
+            Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
+            Text(
+                text = "MOUTH: ${telemetry.faceBehavior.mouthState.name}",
+                style = MaterialTheme.typography.labelSmall,
+                color = mouthColor
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "ATTN: ${telemetry.faceBehavior.attention.hudLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.TextPrimary
+            )
+            Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
+            Text(
+                text = handsText,
+                style = MaterialTheme.typography.labelSmall,
+                color = handsColor
+            )
+            if (showLatencyTelemetry) {
+                Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
+                Text(
+                    text = "F:${telemetry.faceLatencyMs}ms H:${telemetry.handLatencyMs}ms ${telemetry.faceDelegate}/${telemetry.handDelegate}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DeskBotColors.LimeTrack
+                )
+                if (voiceLive.voiceLatencyMs > 0L || voiceState.isConnected) {
+                    Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
+                    Text(
+                        text = if (voiceLive.voiceLatencyMs > 0L) "VOICE LAT: ${voiceLive.voiceLatencyMs}ms" else "VOICE LAT: --",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DeskBotColors.LimeTrack
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneActionToastPill(
+    toast: PhoneActionToast,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (toast.isError) DeskBotColors.AmberWarn else DeskBotColors.LimeTrack
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.5.dp, accent, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = toast.message,
+            style = MaterialTheme.typography.labelMedium,
+            color = accent
+        )
+    }
+}
+
+@Composable
+private fun ActiveGestureBadge(
+    gesture: GestureMatch,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.5.dp, DeskBotColors.LimeTrack, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = "GESTURE: ${gesture.label}",
+            style = MaterialTheme.typography.labelMedium,
+            color = DeskBotColors.LimeTrack
+        )
+        if (gesture.isCustom) {
+            Text(
+                text = "CUSTOM",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnknownGestureTeachPill(
+    handCount: Int,
+    onTeachClick: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.5.dp, DeskBotColors.LimeTrack, RoundedCornerShape(12.dp))
+            .clickable(onClick = onTeachClick)
+            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+    ) {
+        Text(
+            text = "UNKNOWN GESTURE (${handCount}H) — TAP TO TEACH",
+            style = MaterialTheme.typography.labelMedium,
+            color = DeskBotColors.LimeTrack
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(28.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Dismiss",
+                tint = DeskBotColors.TextSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EnrollmentStatusBanner(
+    state: FaceEnrollmentState,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.5.dp, DeskBotColors.LimeTrack, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Column(modifier = Modifier.width(220.dp)) {
+            Text(
+                text = if (state.isActive) {
+                    "ENROLLING ${state.targetName.uppercase()} (${state.capturedSamples}/${state.requiredSamples})"
+                } else {
+                    state.statusHint.uppercase()
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = DeskBotColors.LimeTrack
+            )
+            if (state.isActive) {
+                Text(
+                    text = state.statusHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DeskBotColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { (state.capturedSamples.toFloat() / state.requiredSamples.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    color = DeskBotColors.LimeTrack,
+                    trackColor = DeskBotColors.SurfaceElevated,
+                    modifier = Modifier.fillMaxWidth().height(4.dp)
+                )
+            }
+        }
+        if (state.isActive) {
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Cancel Enrollment",
+                    tint = DeskBotColors.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MotorTelemetryPanel(
     telemetry: TrackingTelemetry,
     modifier: Modifier = Modifier
 ) {
-    val targetCount = if (telemetry.trackingMode == TrackingMode.FULL_ROOM) {
-        telemetry.poseCount
-    } else {
-        telemetry.faceCount
-    }
-
     Column(
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
-            .width(285.dp)
+            .width(244.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(DeskBotColors.HudScrim)
             .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 11.dp, vertical = 9.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -310,20 +816,22 @@ private fun MotorTelemetryPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (telemetry.isHoldActive) "${telemetry.trackingMode.hudLabel} · HOLD" else telemetry.trackingMode.hudLabel,
+                text = if (telemetry.isHoldActive) "${telemetry.trackingMode.hudLabel}·H" else telemetry.trackingMode.hudLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (telemetry.hasActiveTarget) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary
+                color = if (telemetry.hasActiveTarget) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary,
+                maxLines = 1
             )
             Text(
                 text = String.format(
                     Locale.US,
-                    "%.1f FPS · %d TGT · %dms",
+                    "%.1f FPS · F:%dms H:%dms",
                     telemetry.fps,
-                    targetCount,
-                    telemetry.inferenceLatencyMs
+                    telemetry.faceLatencyMs,
+                    telemetry.handLatencyMs
                 ),
                 style = MaterialTheme.typography.labelSmall,
-                color = DeskBotColors.TextPrimary
+                color = DeskBotColors.TextPrimary,
+                maxLines = 1
             )
         }
 
@@ -335,7 +843,7 @@ private fun MotorTelemetryPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "SCALE",
+                text = "SCALE (${telemetry.faceDelegate}/${telemetry.handDelegate})",
                 style = MaterialTheme.typography.labelSmall,
                 color = DeskBotColors.TextSecondary
             )
@@ -408,20 +916,41 @@ private fun FloatingControlRail(
     showPreview: Boolean,
     activeLens: CameraLens,
     cameraReady: Boolean,
+    isEnrolling: Boolean,
+    voiceState: VoiceState,
+    isVoiceMuted: Boolean,
+    onToggleLiveVoice: () -> Unit,
+    onToggleVoiceMute: () -> Unit,
     onOpenSettings: () -> Unit,
     onSwitchCamera: () -> Unit,
     onTogglePreview: () -> Unit,
+    onStartEnrollClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(DeskBotColors.HudScrim)
             .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(16.dp))
-            .padding(vertical = 10.dp, horizontal = 8.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp, horizontal = 7.dp)
     ) {
+        HudRailButton(
+            icon = Icons.Filled.GraphicEq,
+            label = if (voiceState.isConnected) "LIVE" else if (voiceState == VoiceState.CONNECTING) "SYNC" else "VOICE",
+            highlighted = voiceState.isConnected || voiceState == VoiceState.CONNECTING,
+            onClick = onToggleLiveVoice
+        )
+        if (voiceState.isConnected) {
+            HudRailButton(
+                icon = if (isVoiceMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                label = if (isVoiceMuted) "MUTED" else "MIC",
+                highlighted = isVoiceMuted,
+                onClick = onToggleVoiceMute
+            )
+        }
         HudRailButton(
             icon = Icons.Filled.Settings,
             label = "CFG",
@@ -436,8 +965,15 @@ private fun FloatingControlRail(
             onClick = onSwitchCamera
         )
         HudRailButton(
+            icon = Icons.Filled.PersonAdd,
+            label = "ENROLL",
+            highlighted = isEnrolling,
+            enabled = cameraReady,
+            onClick = onStartEnrollClick
+        )
+        HudRailButton(
             icon = if (showPreview) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-            label = if (showPreview) "LIVE" else "HIDE",
+            label = if (showPreview) "VIEW" else "HIDE",
             highlighted = !showPreview,
             enabled = cameraReady,
             onClick = onTogglePreview
@@ -460,15 +996,15 @@ private fun HudRailButton(
             onClick = onClick,
             enabled = enabled,
             modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(
                     if (highlighted) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated
                 )
                 .border(
                     width = 1.dp,
                     color = if (highlighted) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(10.dp)
                 )
         ) {
             Icon(
@@ -478,15 +1014,157 @@ private fun HudRailButton(
                     !enabled -> DeskBotColors.TextSecondary.copy(alpha = 0.4f)
                     highlighted -> DeskBotColors.LimeTrack
                     else -> DeskBotColors.TextPrimary
-                }
+                },
+                modifier = Modifier.size(18.dp)
             )
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(1.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (highlighted) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary
         )
+    }
+}
+
+@Composable
+private fun VoiceStatusPulsePill(
+    voiceState: VoiceState,
+    voiceLive: VoiceLiveSnapshot,
+    modifier: Modifier = Modifier
+) {
+    val accent = when (voiceState) {
+        VoiceState.SPEAKING, VoiceState.LISTENING -> DeskBotColors.LimeTrack
+        VoiceState.CONNECTING -> DeskBotColors.AmberWarn
+        VoiceState.ERROR -> DeskBotColors.CoralError
+        VoiceState.OFFLINE -> DeskBotColors.TextSecondary
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.dp, accent, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = "VOICE: ${voiceState.hudLabel}${if (voiceLive.isMuted) " (MUTED)" else ""}",
+            style = MaterialTheme.typography.labelSmall,
+            color = accent
+        )
+        // Minimal live audio level bar
+        val level = voiceLive.audioLevel.coerceIn(0f, 1f)
+        Canvas(
+            modifier = Modifier
+                .width(44.dp)
+                .height(6.dp)
+        ) {
+            drawRoundRect(
+                color = DeskBotColors.SurfaceElevated,
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            val fillW = (size.width * level).coerceAtLeast(if (level > 0.02f) 4f else 0f)
+            if (fillW > 0f) {
+                drawRoundRect(
+                    color = accent,
+                    size = Size(fillW, size.height),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                )
+            }
+        }
+        if (voiceLive.isWaitingForGestureAnswer) {
+            Text(
+                text = "ASKING GESTURE",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.AmberWarn
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveVoiceCaptionBar(
+    userCaption: String,
+    assistantCaption: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier
+            .width(440.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        if (userCaption.isNotBlank()) {
+            Text(
+                text = "YOU: $userCaption",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.TextSecondary,
+                maxLines = 1
+            )
+        }
+        if (assistantCaption.isNotBlank()) {
+            Text(
+                text = "DESKBOT: $assistantCaption",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+                maxLines = 2
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceActionBanner(
+    message: String,
+    showSettingsShortcut: Boolean,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(DeskBotColors.HudScrim)
+            .border(1.5.dp, DeskBotColors.AmberWarn, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.ErrorOutline,
+            contentDescription = null,
+            tint = DeskBotColors.AmberWarn,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (showSettingsShortcut) {
+            Button(
+                onClick = onOpenSettings,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DeskBotColors.LimeTrack,
+                    contentColor = DeskBotColors.BlackVoid
+                )
+            ) {
+                Text("Open Settings", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+            }
+        }
+        IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Dismiss",
+                tint = DeskBotColors.TextSecondary,
+                modifier = Modifier.size(15.dp)
+            )
+        }
     }
 }
 

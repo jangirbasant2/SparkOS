@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">DeskBot</string>
+    <string name="accessibility_service_description">Optional local-only accessibility navigation for DeskBot voice commands (Home, Back, Recents, Notifications, Quick Settings, Screenshot). No screen content is read or sent off-device.</string>
 </resources>

@@ -2,168 +2,331 @@ package com.deskbot.app.vision
 
 import android.os.SystemClock
 import android.util.Log
-import com.google.mediapipe.framework.image.MPImage
-import java.util.Locale
+import com.deskbot.app.vision.behavior.FacialBehaviorClassifier
+import com.deskbot.app.vision.gestures.GestureEvent
+import com.deskbot.app.vision.gestures.GestureMatch
+import com.deskbot.app.vision.gestures.GestureRecognizerEngine
+import com.deskbot.app.vision.recognition.FaceRecognitionTracker
+import com.deskbot.app.vision.recognition.RecognizedFace
+import com.deskbot.app.voice.VoiceGesturePromptBridge
 import kotlin.math.roundToInt
 
 /**
- * Smart hybrid tracking state machine coordinating close-range [MediaPipeFaceTracker]
- * and full-room [MediaPipePoseTracker] with multi-person tie-breaking, EMA smoothing,
- * and brief-dropout hold.
+ * Thread-safe state aggregator merging concurrent Face, Pose, and Hand results into a
+ * unified [VisionResult] with One Euro hand smoothing, velocity-adaptive face smoothing,
+ * 400ms dropout hold, glove wrist fallback, and Phase 3 face recognition, expression
+ * classification, and built-in/custom gesture recognition (<2ms overhead).
  */
 class HybridVisionCoordinator(
-    private val faceTracker: MediaPipeFaceTracker?,
-    private val poseTracker: MediaPipePoseTracker?
+    private val faceRecognitionTracker: FaceRecognitionTracker? = null,
+    private val gestureRecognizerEngine: GestureRecognizerEngine? = null,
+    private val voiceGestureBridge: VoiceGesturePromptBridge? = null
 ) {
+
+    private val stateLock = Any()
     private val smoother = TrackingSmoother(
-        alpha = TrackingSmoother.DEFAULT_EMA_ALPHA,
+        minAlpha = 0.35f,
+        maxAlpha = 0.90f,
         dropoutHoldMs = TrackingSmoother.DEFAULT_DROPOUT_HOLD_MS
     )
+    private val oneEuroHandFilter = OneEuroHandFilter()
+    private val facialBehaviorClassifier = FacialBehaviorClassifier()
 
-    private var lockedInFullRoomMode = false
-    private var fullRoomFramesSinceFaceProbe = 0
+    private var latestFaces: List<FaceDetectionData> = emptyList()
+    private var latestPoseTargets: List<FaceDetectionData> = emptyList()
+    private var latestPoseArmFallbacks: List<HandDetectionData> = emptyList()
+    private var latestSkeletonHands: List<HandDetectionData> = emptyList()
+
+    private var faceSequence = 0L
+    private var lastProcessedFaceSeq = -1L
+    private var handSequence = 0L
+    private var lastProcessedHandSeq = -1L
+    private var lastGestureEvalMs = 0L
+
+    private var lastFaceUpdateMs = 0L
+    private var lastPoseUpdateMs = 0L
+    private var lastHandSkeletonUpdateMs = 0L
     private var lastTargetTemplate: FaceDetectionData? = null
+    private var latestBehavior = FaceBehaviorState()
+    private var latestRecognizedFace = RecognizedFace()
+    private var latestGesture: GestureMatch? = null
 
+    // FPS tracking across Face/Pose pipeline updates
     private var fpsWindowStartMs = 0L
     private var fpsFrameCount = 0
     private var smoothedFps = 0f
-    private var lastTelemetryLogMs = 0L
+
+    // Latency stats
+    private var latestFaceLatencyMs = 0L
+    private var latestHandLatencyMs = 0L
 
     fun reset() {
-        lockedInFullRoomMode = false
-        fullRoomFramesSinceFaceProbe = 0
-        lastTargetTemplate = null
-        smoother.reset()
+        synchronized(stateLock) {
+            latestFaces = emptyList()
+            latestPoseTargets = emptyList()
+            latestPoseArmFallbacks = emptyList()
+            latestSkeletonHands = emptyList()
+            faceSequence = 0L
+            lastProcessedFaceSeq = -1L
+            handSequence = 0L
+            lastProcessedHandSeq = -1L
+            lastGestureEvalMs = 0L
+            lastFaceUpdateMs = 0L
+            lastPoseUpdateMs = 0L
+            lastHandSkeletonUpdateMs = 0L
+            lastTargetTemplate = null
+            latestBehavior = facialBehaviorClassifier.reset()
+            latestRecognizedFace = RecognizedFace()
+            latestGesture = null
+            faceRecognitionTracker?.resetVotes()
+            gestureRecognizerEngine?.resetTransientState()
+            smoother.reset()
+            oneEuroHandFilter.reset()
+        }
     }
 
-    fun processFrame(
-        faceMpImage: MPImage,
-        poseMpImageProvider: () -> MPImage,
+    fun onFaceDetected(
+        faces: List<FaceDetectionData>,
+        latencyMs: Long,
+        nowMs: Long
+    ) {
+        synchronized(stateLock) {
+            latestFaces = faces
+            latestFaceLatencyMs = latencyMs
+            lastFaceUpdateMs = nowMs
+            faceSequence++
+            if (faces.isNotEmpty() || latestPoseTargets.isEmpty()) {
+                updateFps(nowMs)
+            }
+        }
+    }
+
+    fun onPoseDetected(
+        poseOutput: PoseOutput,
+        nowMs: Long
+    ) {
+        synchronized(stateLock) {
+            latestPoseTargets = poseOutput.fullRoomTargets
+            latestPoseArmFallbacks = poseOutput.armFallbacks
+            lastPoseUpdateMs = nowMs
+            if (latestFaces.isEmpty()) {
+                updateFps(nowMs)
+            }
+        }
+    }
+
+    fun onHandsDetected(
+        hands: List<HandDetectionData>,
+        latencyMs: Long,
+        nowMs: Long
+    ) {
+        synchronized(stateLock) {
+            latestSkeletonHands = hands
+            latestHandLatencyMs = latencyMs
+            lastHandSkeletonUpdateMs = nowMs
+            handSequence++
+        }
+    }
+
+    fun buildSnapshot(
+        handTrackingEnabled: Boolean,
+        gloveAssistEnabled: Boolean,
+        faceDelegate: String,
+        handDelegate: String,
+        poseDelegate: String,
         frameWidth: Int,
         frameHeight: Int,
         previewWidth: Int,
         previewHeight: Int,
         isMirrored: Boolean
     ): VisionResult {
-        val startNs = SystemClock.elapsedRealtimeNanos()
-        val nowMs = SystemClock.uptimeMillis()
+        var emittedUnknownGesture: GestureEvent.UnknownGestureHeld? = null
+        val snapshot = synchronized(stateLock) {
+            val nowMs = SystemClock.uptimeMillis()
 
-        var faceCandidates: List<FaceDetectionData> = emptyList()
-        var poseCandidates: List<FaceDetectionData> = emptyList()
-        var chosenMode = TrackingMode.SEARCHING
-
-        val canRunFace = faceTracker != null
-        val canRunPose = poseTracker != null
-
-        if (lockedInFullRoomMode && canRunPose) {
-            fullRoomFramesSinceFaceProbe++
-            if (canRunFace && fullRoomFramesSinceFaceProbe >= FACE_PROBE_INTERVAL_FRAMES) {
-                fullRoomFramesSinceFaceProbe = 0
-                faceCandidates = faceTracker!!.detect(faceMpImage)
-            }
-            if (faceCandidates.isNotEmpty()) {
-                lockedInFullRoomMode = false
-                chosenMode = TrackingMode.FACE
+            val activeFaces = if (nowMs - lastFaceUpdateMs <= STALE_FACE_MS) latestFaces else emptyList()
+            val activePoses = if (nowMs - lastPoseUpdateMs <= STALE_POSE_MS) latestPoseTargets else emptyList()
+            val activeArmFallbacks = if (gloveAssistEnabled && nowMs - lastPoseUpdateMs <= STALE_POSE_MS) {
+                latestPoseArmFallbacks
             } else {
-                poseCandidates = poseTracker!!.detect(poseMpImageProvider())
-                if (poseCandidates.isNotEmpty()) {
-                    chosenMode = TrackingMode.FULL_ROOM
-                } else {
-                    lockedInFullRoomMode = false
-                }
+                emptyList()
             }
-        } else {
-            if (canRunFace) {
-                faceCandidates = faceTracker!!.detect(faceMpImage)
+            val activeSkeletonHands = if (handTrackingEnabled && nowMs - lastHandSkeletonUpdateMs <= STALE_HAND_MS) {
+                latestSkeletonHands
+            } else {
+                emptyList()
             }
-            if (faceCandidates.isNotEmpty()) {
-                lockedInFullRoomMode = false
-                fullRoomFramesSinceFaceProbe = 0
+
+            // Hybrid Face -> Full-Room Pose target selection
+            val chosenMode: TrackingMode
+            val rawCandidates: List<FaceDetectionData>
+            if (activeFaces.isNotEmpty()) {
                 chosenMode = TrackingMode.FACE
-            } else if (canRunPose) {
-                poseCandidates = poseTracker!!.detect(poseMpImageProvider())
-                if (poseCandidates.isNotEmpty()) {
-                    lockedInFullRoomMode = true
-                    fullRoomFramesSinceFaceProbe = 0
-                    chosenMode = TrackingMode.FULL_ROOM
+                rawCandidates = activeFaces
+            } else if (activePoses.isNotEmpty()) {
+                chosenMode = TrackingMode.FULL_ROOM
+                rawCandidates = activePoses
+            } else {
+                chosenMode = TrackingMode.SEARCHING
+                rawCandidates = emptyList()
+            }
+
+            val bestIdx = CoordinateMapper.selectBestTargetIndex(
+                candidates = rawCandidates,
+                previousCenter = smoother.previousCenter
+            )
+
+            // Merge HandLandmarker skeletons with Pose forearm-to-wrist fallbacks, then One Euro smooth
+            val mergedHands = if (!handTrackingEnabled) {
+                emptyList()
+            } else if (gloveAssistEnabled) {
+                CoordinateMapper.mergeHandsWithWristFallback(activeSkeletonHands, activeArmFallbacks)
+            } else {
+                activeSkeletonHands
+            }
+            val smoothedHands = if (mergedHands.isNotEmpty()) {
+                oneEuroHandFilter.smooth(mergedHands, nowMs)
+            } else {
+                oneEuroHandFilter.smooth(emptyList(), nowMs)
+                emptyList()
+            }
+            val handSummary = HandFingerAnalyzer.summarize(smoothedHands)
+
+            // Phase 3 gesture classification (only advance motion/debounce on new hand ticks or >=65ms)
+            if (gestureRecognizerEngine != null) {
+                val hasSkeletonHands = smoothedHands.any { it.trackingSource == TrackingSource.HAND_SKELETON }
+                if (!handTrackingEnabled || !hasSkeletonHands) {
+                    val eval = gestureRecognizerEngine.evaluate(emptyList(), nowMs)
+                    latestGesture = eval.activeGesture
+                    lastGestureEvalMs = nowMs
+                } else if (handSequence != lastProcessedHandSeq || (nowMs - lastGestureEvalMs) >= GESTURE_EVAL_MIN_INTERVAL_MS) {
+                    val eval = gestureRecognizerEngine.evaluate(smoothedHands, nowMs)
+                    latestGesture = eval.activeGesture
+                    emittedUnknownGesture = eval.unknownEvent
+                    lastProcessedHandSeq = handSequence
+                    lastGestureEvalMs = nowMs
                 }
             }
-        }
 
-        val latencyMs = ((SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L).coerceAtLeast(0L)
-        val fps = updateFps(nowMs)
+            val resultFaces: List<FaceDetectionData>
+            val telemetry: TrackingTelemetry
+            val expressions: List<ExpressionState>
 
-        val rawCandidates = if (chosenMode == TrackingMode.FACE) faceCandidates else poseCandidates
-        val bestIdx = CoordinateMapper.selectBestTargetIndex(
-            candidates = rawCandidates,
-            previousCenter = smoother.previousCenter
-        )
-
-        val resultFaces: List<FaceDetectionData>
-        val telemetry: TrackingTelemetry
-
-        if (bestIdx >= 0) {
-            val primaryRaw = rawCandidates[bestIdx]
-            val (smoothedPrimary, smoothedTelemetry) = smoother.updateWithTarget(
-                target = primaryRaw,
-                mode = chosenMode,
-                faceCount = faceCandidates.size,
-                poseCount = poseCandidates.size,
-                fps = fps,
-                inferenceLatencyMs = latencyMs,
-                nowMs = nowMs
-            )
-            lastTargetTemplate = smoothedPrimary
-            resultFaces = buildList(rawCandidates.size) {
-                add(smoothedPrimary)
-                rawCandidates.forEachIndexed { idx, candidate ->
-                    if (idx != bestIdx) add(candidate)
+            if (bestIdx >= 0) {
+                val primaryRaw = rawCandidates[bestIdx]
+                if (chosenMode == TrackingMode.FACE) {
+                    if (faceSequence != lastProcessedFaceSeq) {
+                        lastProcessedFaceSeq = faceSequence
+                        latestBehavior = facialBehaviorClassifier.analyze(
+                            blendshapes = primaryRaw.blendshapes,
+                            innerLipRatio = primaryRaw.innerLipRatio,
+                            leftEyeOuter = primaryRaw.leftEyeOuter,
+                            rightEyeOuter = primaryRaw.rightEyeOuter,
+                            noseBridge = primaryRaw.noseBridge,
+                            nowMs = nowMs
+                        )
+                        latestRecognizedFace = faceRecognitionTracker?.update(
+                            mode = TrackingMode.FACE,
+                            extraction = primaryRaw.descriptorExtraction,
+                            nowMs = nowMs
+                        ) ?: RecognizedFace()
+                    }
+                } else {
+                    latestBehavior = facialBehaviorClassifier.reset()
+                    latestRecognizedFace = faceRecognitionTracker?.update(
+                        mode = TrackingMode.FULL_ROOM,
+                        extraction = null,
+                        nowMs = nowMs
+                    ) ?: RecognizedFace(name = "TRACKING", confidence = 0f, isKnown = false)
                 }
-            }
-            telemetry = smoothedTelemetry
-        } else {
-            val (heldTarget, heldTelemetry) = smoother.updateWithNoDetection(
-                lastTargetTemplate = lastTargetTemplate,
-                fps = fps,
-                inferenceLatencyMs = latencyMs,
-                nowMs = nowMs
-            )
-            if (heldTarget == null) {
-                lastTargetTemplate = null
-            }
-            resultFaces = if (heldTarget != null) listOf(heldTarget) else emptyList()
-            telemetry = heldTelemetry
-        }
 
-        if (nowMs - lastTelemetryLogMs >= LOG_INTERVAL_MS) {
-            lastTelemetryLogMs = nowMs
-            Log.i(
-                TAG,
-                String.format(
-                    Locale.US,
-                    "%s: faces=%d, poses=%d, offsetX=%+.3f, offsetY=%+.3f, scale=%.3f, fps=%.1f, latency=%dms, hold=%s",
-                    telemetry.trackingMode.hudLabel,
-                    telemetry.faceCount,
-                    telemetry.poseCount,
-                    telemetry.offsetX,
-                    telemetry.offsetY,
-                    telemetry.faceScale,
-                    telemetry.fps,
-                    telemetry.inferenceLatencyMs,
-                    telemetry.isHoldActive
+                val (smoothedPrimary, smoothedTelemetry) = smoother.updateWithTarget(
+                    target = primaryRaw,
+                    mode = chosenMode,
+                    faceCount = activeFaces.size,
+                    poseCount = activePoses.size,
+                    fps = smoothedFps,
+                    inferenceLatencyMs = latestFaceLatencyMs,
+                    nowMs = nowMs
                 )
+                lastTargetTemplate = smoothedPrimary
+                resultFaces = buildList(rawCandidates.size) {
+                    add(smoothedPrimary)
+                    rawCandidates.forEachIndexed { idx, candidate ->
+                        if (idx != bestIdx) add(candidate)
+                    }
+                }
+                expressions = if (chosenMode == TrackingMode.FACE) {
+                    listOf(
+                        ExpressionState(
+                            faceId = primaryRaw.id,
+                            dominantExpression = latestBehavior.expression.name,
+                            recognizedGesture = latestGesture?.label,
+                            recognizedIdentity = latestRecognizedFace.displayLabel
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+                telemetry = smoothedTelemetry.copy(
+                    faceLatencyMs = latestFaceLatencyMs,
+                    handLatencyMs = latestHandLatencyMs,
+                    faceDelegate = faceDelegate,
+                    handDelegate = handDelegate,
+                    poseDelegate = poseDelegate,
+                    faceBehavior = latestBehavior,
+                    handSummary = handSummary,
+                    recognizedFace = latestRecognizedFace,
+                    activeGesture = latestGesture
+                )
+            } else {
+                val (heldTarget, heldTelemetry) = smoother.updateWithNoDetection(
+                    lastTargetTemplate = lastTargetTemplate,
+                    fps = smoothedFps,
+                    inferenceLatencyMs = latestFaceLatencyMs,
+                    nowMs = nowMs
+                )
+                if (heldTarget == null) {
+                    lastTargetTemplate = null
+                    latestBehavior = facialBehaviorClassifier.reset()
+                    latestRecognizedFace = RecognizedFace()
+                    faceRecognitionTracker?.resetVotes()
+                }
+                resultFaces = if (heldTarget != null) listOf(heldTarget) else emptyList()
+                expressions = emptyList()
+                telemetry = heldTelemetry.copy(
+                    faceLatencyMs = latestFaceLatencyMs,
+                    handLatencyMs = latestHandLatencyMs,
+                    faceDelegate = faceDelegate,
+                    handDelegate = handDelegate,
+                    poseDelegate = poseDelegate,
+                    faceBehavior = latestBehavior,
+                    handSummary = handSummary,
+                    recognizedFace = latestRecognizedFace,
+                    activeGesture = latestGesture
+                )
+            }
+
+            VisionResult(
+                faces = resultFaces,
+                telemetry = telemetry,
+                hands = smoothedHands,
+                expressions = expressions,
+                unknownGestureEvent = emittedUnknownGesture,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
+                previewWidth = previewWidth,
+                previewHeight = previewHeight,
+                isMirrored = isMirrored
             )
         }
 
-        return VisionResult(
-            faces = resultFaces,
-            telemetry = telemetry,
-            frameWidth = frameWidth,
-            frameHeight = frameHeight,
-            previewWidth = previewWidth,
-            previewHeight = previewHeight,
-            isMirrored = isMirrored
-        )
+        emittedUnknownGesture?.let { event ->
+            Log.i(TAG, "UnknownGestureHeld emitted (hands=${event.handCount}) — ready for teach/voice prompt")
+            voiceGestureBridge?.publishUnknownGesture(event)
+        }
+
+        return snapshot
     }
 
     private fun updateFps(nowMs: Long): Float {
@@ -190,7 +353,9 @@ class HybridVisionCoordinator(
 
     companion object {
         private const val TAG = "DeskBotVision"
-        private const val FACE_PROBE_INTERVAL_FRAMES = 9
-        private const val LOG_INTERVAL_MS = 2_000L
+        private const val STALE_FACE_MS = 350L
+        private const val STALE_POSE_MS = 450L
+        private const val STALE_HAND_MS = 350L
+        private const val GESTURE_EVAL_MIN_INTERVAL_MS = 65L
     }
 }

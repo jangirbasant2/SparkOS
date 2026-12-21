@@ -1,0 +1,266 @@
+package com.deskbot.app.voice.bridge
+
+import com.deskbot.app.devicecontrol.HostPhoneControlGateway
+import com.deskbot.app.vision.VisionResult
+import com.deskbot.app.vision.gestures.BuiltInGesture
+import com.deskbot.app.vision.gestures.CustomGestureRepository
+import com.deskbot.app.vision.gestures.GestureEvent
+import com.deskbot.app.vision.gestures.GestureFeatureVector
+import com.deskbot.app.voice.VoiceEvent
+import com.deskbot.app.voice.live.GeminiLiveProtocol
+import com.deskbot.app.voice.live.LiveFunctionCall
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Thread-safe cache holding the latest [GestureEvent.UnknownGestureHeld] pose so
+ * Gemini Live can call `save_custom_gesture` after asking the user what it means.
+ */
+class PendingUnknownGestureCache(
+    private val expiryMs: Long = DEFAULT_EXPIRY_MS
+) {
+    data class CachedPose(
+        val signature: GestureFeatureVector,
+        val handCount: Int,
+        val capturedAtMs: Long
+    )
+
+    private val lock = Any()
+    private var cached: CachedPose? = null
+
+    fun cache(event: GestureEvent.UnknownGestureHeld, nowMs: Long) {
+        synchronized(lock) {
+            cached = CachedPose(
+                signature = event.signature,
+                handCount = event.handCount,
+                capturedAtMs = nowMs
+            )
+        }
+    }
+
+    fun hasActivePending(nowMs: Long): Boolean {
+        synchronized(lock) {
+            val current = cached ?: return false
+            if (nowMs - current.capturedAtMs > expiryMs) {
+                cached = null
+                return false
+            }
+            return true
+        }
+    }
+
+    fun consume(nowMs: Long): CachedPose? {
+        synchronized(lock) {
+            val current = cached ?: return null
+            cached = null
+            return if (nowMs - current.capturedAtMs <= expiryMs) current else null
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            cached = null
+        }
+    }
+
+    companion object {
+        const val DEFAULT_EXPIRY_MS = 60_000L
+    }
+}
+
+/**
+ * Pure Kotlin executor mapping Gemini Live `toolCall` invocations to local DeskBot capabilities
+ * and generating exact `toolResponse` JSON payloads.
+ */
+class VoiceToolHandler(
+    private val customGestureRepository: CustomGestureRepository,
+    private val pendingGestureCache: PendingUnknownGestureCache,
+    private val visionStateProvider: () -> VisionResult,
+    private val onSetPreviewVisible: (Boolean) -> Unit,
+    private val phoneControlGateway: HostPhoneControlGateway? = null,
+    private val isPhoneControlEnabled: () -> Boolean = { true },
+    private val onVoiceEvent: (VoiceEvent) -> Unit = {}
+) {
+    data class ToolExecutionResult(
+        val toolResponseJson: String,
+        val learnedGestureName: String? = null
+    )
+
+    fun execute(call: LiveFunctionCall, nowMs: Long): ToolExecutionResult {
+        val responseObj = when (call.name) {
+            "save_custom_gesture" -> handleSaveCustomGesture(call, nowMs)
+            "get_live_vision_state" -> handleGetLiveVisionState()
+            "list_known_gestures" -> handleListKnownGestures()
+            "set_camera_preview_visible" -> handleSetPreviewVisible(call)
+            "get_phone_status",
+            "control_volume",
+            "control_media",
+            "toggle_flashlight",
+            "set_screen_brightness",
+            "open_installed_app",
+            "set_timer_or_alarm",
+            "phone_navigate" -> executeHostPhoneTool(call)
+            else -> JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown tool: ${call.name}")
+        }
+
+        val learnedName = if (call.name == "save_custom_gesture" && responseObj.optString("status") == "saved") {
+            responseObj.optString("gesture_name", "").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        return ToolExecutionResult(
+            toolResponseJson = GeminiLiveProtocol.buildToolResponseJson(
+                callId = call.id,
+                name = call.name,
+                responseJsonObject = responseObj
+            ),
+            learnedGestureName = learnedName
+        )
+    }
+
+    private fun handleSaveCustomGesture(call: LiveFunctionCall, nowMs: Long): JSONObject {
+        val rawName = (call.args["name"] as? String).orEmpty().trim()
+        val description = (call.args["description"] as? String).orEmpty().trim()
+        if (rawName.isEmpty()) {
+            return JSONObject()
+                .put("status", "error")
+                .put("message", "Gesture name must not be blank.")
+        }
+
+        val pending = pendingGestureCache.consume(nowMs)
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "No recently captured unrecognized hand gesture is pending.")
+
+        val saved = customGestureRepository.saveGesture(rawName, pending.signature)
+        onVoiceEvent(
+            VoiceEvent.GestureLabelLearned(
+                gestureId = saved.id,
+                meaning = description.ifBlank { saved.name }
+            )
+        )
+        return JSONObject()
+            .put("status", "saved")
+            .put("gesture_name", saved.name)
+            .put("description", description)
+            .put("hand_count", pending.handCount)
+    }
+
+    private fun handleGetLiveVisionState(): JSONObject {
+        val vision = visionStateProvider()
+        val t = vision.telemetry
+        return JSONObject()
+            .put("tracking_mode", t.trackingMode.hudLabel)
+            .put("recognized_user", t.recognizedFace.displayLabel)
+            .put("is_known_user", t.recognizedFace.isKnown)
+            .put("sustained_emotion", t.faceBehavior.sustainedEmotion.name)
+            .put("instant_emotion", t.faceBehavior.instantEmotion.name)
+            .put("expression", t.faceBehavior.expression.name)
+            .put("attention", t.faceBehavior.attention.hudLabel)
+            .put("mouth_state", t.faceBehavior.mouthState.name)
+            .put("active_gesture", t.activeGesture?.label ?: "NONE")
+            .put("hand_count", t.handSummary.handCount)
+            .put("left_fingers_raised", t.handSummary.leftRaisedCount)
+            .put("right_fingers_raised", t.handSummary.rightRaisedCount)
+            .put("total_fingers_raised", t.handSummary.totalRaisedCount)
+            .put("fps", t.fps.toDouble())
+    }
+
+    private fun handleListKnownGestures(): JSONObject {
+        val builtInArr = JSONArray()
+        for (g in BuiltInGesture.entries) {
+            builtInArr.put(g.displayLabel)
+        }
+        val customArr = JSONArray()
+        for (c in customGestureRepository.gestures.value) {
+            customArr.put(
+                JSONObject()
+                    .put("name", c.name)
+                    .put("hand_count", c.handCount)
+            )
+        }
+        return JSONObject()
+            .put("built_in_gestures", builtInArr)
+            .put("custom_gestures", customArr)
+    }
+
+    private fun handleSetPreviewVisible(call: LiveFunctionCall): JSONObject {
+        val rawVisible = call.args["visible"]
+        val visible = when (rawVisible) {
+            is Boolean -> rawVisible
+            is String -> rawVisible.equals("true", ignoreCase = true)
+            else -> true
+        }
+        onSetPreviewVisible(visible)
+        return JSONObject()
+            .put("status", "ok")
+            .put("camera_preview_visible", visible)
+    }
+
+    private fun executeHostPhoneTool(call: LiveFunctionCall): JSONObject {
+        val gateway = phoneControlGateway
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Host phone control gateway is unavailable.")
+
+        if (!isPhoneControlEnabled()) {
+            return JSONObject()
+                .put("status", "disabled")
+                .put("message", "Local phone control is turned off in DeskBot Settings.")
+        }
+
+        return when (call.name) {
+            "get_phone_status" -> gateway.getPhoneStatusJson()
+            "control_volume" -> gateway.controlVolumeJson(
+                action = argString(call, "action"),
+                percent = argInt(call, "percent")
+            )
+            "control_media" -> gateway.controlMediaJson(
+                command = argString(call, "command")
+            )
+            "toggle_flashlight" -> gateway.toggleFlashlightJson(
+                enabled = argBoolean(call, "enabled", defaultValue = true)
+            )
+            "set_screen_brightness" -> gateway.setScreenBrightnessJson(
+                percent = argInt(call, "percent") ?: 50
+            )
+            "open_installed_app" -> gateway.openInstalledAppJson(
+                appName = argString(call, "app_name")
+            )
+            "set_timer_or_alarm" -> gateway.setTimerOrAlarmJson(
+                type = argString(call, "type"),
+                secondsOrHour = argInt(call, "seconds_or_hour") ?: 60,
+                minute = argInt(call, "minute"),
+                label = argString(call, "label").takeIf { it.isNotBlank() }
+            )
+            "phone_navigate" -> gateway.phoneNavigateJson(
+                action = argString(call, "action")
+            )
+            else -> JSONObject().put("status", "error").put("message", "Unsupported phone tool")
+        }
+    }
+
+    private fun argString(call: LiveFunctionCall, key: String): String {
+        return (call.args[key] as? String)?.trim().orEmpty()
+    }
+
+    private fun argInt(call: LiveFunctionCall, key: String): Int? {
+        return when (val v = call.args[key]) {
+            is Number -> v.toInt()
+            is String -> v.toIntOrNull()
+            else -> null
+        }
+    }
+
+    private fun argBoolean(call: LiveFunctionCall, key: String, defaultValue: Boolean): Boolean {
+        return when (val v = call.args[key]) {
+            is Boolean -> v
+            is String -> v.equals("true", ignoreCase = true)
+            is Number -> v.toInt() != 0
+            else -> defaultValue
+        }
+    }
+}

@@ -17,3 +17,7 @@
 -dontwarn org.checkerframework.**
 -dontwarn com.google.j2objc.annotations.**
 -dontwarn java.lang.instrument.**
+-keep class com.deskbot.app.devicecontrol.DeskBotAccessibilityService { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**

@@ -1,18 +1,30 @@
-# DeskBot — Modular Android AI Companion (Phase 1)
+# DeskBot — Modular Android AI Companion (Phases 1–4.5)
 
-**DeskBot** is a landscape-locked Android AI companion built with Kotlin, Jetpack Compose, CameraX, and MediaPipe Tasks Vision. It is architected to evolve incrementally from an on-device face-tracking robotics HUD into a voice-enabled, gesture-aware, smart-home-connected desktop robot—and ultimately an autonomous mobile robot powered by the phone as its compute brain.
+**DeskBot** is a landscape-locked Android AI companion built with Kotlin, Jetpack Compose, CameraX, and MediaPipe Tasks Vision. It combines low-latency Gemini Live bidirectional voice & vision interaction, a human-like proactive social companion brain (`SocialCompanionEngine`), FACS-accurate emotion sensing, strict host-only local phone control, on-device face recognition, custom gesture learning, and full-room pose tracking.
 
 See [ROADMAP.md](ROADMAP.md) for the complete 12-phase engineering plan.
 
 ---
 
-## Phase 1 Implemented Features
+## Implemented Features (Phases 1–4.5)
 
 - **Landscape-Locked Robotics HUD (`sensorLandscape`):** High-contrast dark telemetry interface (`#050708` background, `#B8FF00` lime-green tracking reticle and bounding box) with zero portrait rotation.
-- **100% Offline On-Device Face Tracking (`vision`):**
-  - CameraX `Preview` + `ImageAnalysis` (`STRATEGY_KEEP_ONLY_LATEST`, `RGBA_8888`) paired with MediaPipe `FaceLandmarker` in `RunningMode.LIVE_STREAM`.
-  - Bundled `face_landmarker.task` in `app/src/main/assets/` for instant offline execution.
-  - Display-rotation listener and front-camera mirroring correction so HUD bounding boxes, center dots, and error vectors stay locked to the preview across both landscape orientations.
+- **Zero-Queue Offline Hybrid Vision (`vision`):**
+  - CameraX `Preview` + `ImageAnalysis` (`1280x720` 16:9, `STRATEGY_KEEP_ONLY_LATEST`, `RGBA_8888`) with `AtomicBoolean` drop-if-busy executors and One Euro Filter velocity-adaptive smoothing.
+  - MediaPipe `FaceLandmarker` (478 landmarks + 52 blendshapes) with `PoseLandmarker Lite` (`FULL-ROOM`) fallback and 400ms dropout hold.
+  - Full inner face contours (eye outlines, iris centers, inner/outer lips, nose tip) + 500ms rolling-window `MOUTH: IDLE / OPEN / TALKING` detection.
+  - Dual-hand `HandLandmarker` (21 landmarks per hand, mirrored `L`/`R` handedness correction, 10-finger extension states `L:0-5 R:0-5 TOT:0-10`, plus Pose wrist/ROI fallback for gloves).
+- **Phase 3 Face Recognition & Behavior (`vision/recognition`, `vision/behavior`):**
+  - Scale-, translation-, and roll-invariant 24-dim geometric face descriptor + 5-sample (~3s) enrollment + 500ms majority-vote identity matching (`NAME` / `GUEST` in `MODE: FACE`, `TRACKING` in `FULL-ROOM`).
+  - Live expression classifier (`SMILING`, `SURPRISED`, `FOCUSED`, `DROWSY`, `TALKING`, `NEUTRAL`) and head attention (`LOOKING` / `AWAY`) with ~300ms hysteresis (`EXPR: ... | ATTN: ...`).
+- **Phase 3 Built-In & Teachable Custom Gestures (`vision/gestures`, `voice` bridge):**
+  - Two-hand (`HEART`, `CROSS`) + single-hand (`THUMBS UP`, `THUMBS DOWN`, `OK`, `PEACE`, `OPEN PALM`, `FIST`, `POINTING`) recognition with 300ms stability debouncing.
+  - Wrist-relative palm-scaled custom gesture persistence + 1.5s steady hold trigger (`UnknownGestureHeld`, 8s cooldown) wired to `"UNKNOWN GESTURE — TAP TO TEACH"` (offline fallback) and Phase 4 Gemini Live voice prompts.
+- **Phase 4.5 Social Companion, Low-Latency Voice & Local Phone Control (`social`, `devicecontrol`, `voice`, `vision`):**
+  - Low-latency 30ms mic PCM capture (`960B`) + `PERFORMANCE_MODE_LOW_LATENCY` 24 kHz playback + `v1beta`-safe tuned VAD (`silenceDurationMs: 550`) + `contextWindowCompression` + `VOICE LAT` telemetry.
+  - FACS 7-state mirror-safe emotion classifier (`HAPPY`, `ANGRY`, `SAD`, `SURPRISED`, `FOCUSED`, `DROWSY`, `NEUTRAL`) with 1.8s anti-flicker `sustainedEmotion`.
+  - Proactive `SocialCompanionEngine` tracking presence/absence (`PRESENT`, `BRIEF_ABSENCE`, `ABSENT_CALLED`, `AWAY_QUIET`, `SUDDEN_APPEARANCE`), empathetic reactions, `OFF`/`CHILL`/`FRIEND`/`LIVELY` modes, and 15s ignore back-off guardrails.
+  - Host-only `LocalPhoneController` + opt-in `DeskBotAccessibilityService` exposing local volume, media keys, torch, brightness, app launch, timers/alarms, status, and global Android navigation via Live tools + 2.5s HUD action pills.
 - **Motor-Offset Telemetry:**
   - `offsetX` ∈ `[-1.0, +1.0]` (horizontal pan error from frame center)
   - `offsetY` ∈ `[-1.0, +1.0]` (vertical tilt error from frame center)

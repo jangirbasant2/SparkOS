@@ -1,0 +1,514 @@
+package com.deskbot.app.voice.bridge
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import com.deskbot.app.core.config.SettingsRepository
+import com.deskbot.app.devicecontrol.HostPhoneControlGateway
+import com.deskbot.app.social.SocialCompanionEngine
+import com.deskbot.app.vision.TrackingMode
+import com.deskbot.app.vision.VisionPipeline
+import com.deskbot.app.vision.gestures.CustomGestureRepository
+import com.deskbot.app.vision.gestures.GestureEvent
+import com.deskbot.app.voice.VoiceAssistantEngine
+import com.deskbot.app.voice.VoiceEvent
+import com.deskbot.app.voice.VoiceGesturePromptBridge
+import com.deskbot.app.voice.VoiceLiveSnapshot
+import com.deskbot.app.voice.VoiceState
+import com.deskbot.app.voice.audio.DuplexAudioEngine
+import com.deskbot.app.voice.live.GeminiLiveWebSocketClient
+import com.deskbot.app.voice.live.LiveServerMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Calendar
+
+/**
+ * Coordinates the Gemini Live WebSocket client, low-latency duplex audio engine,
+ * 0.5 FPS camera JPEG stream, [SocialCompanionEngine], proactive UnknownGestureHeld
+ * voice prompt loop, and local phone/vision tool calling off CameraX threads.
+ */
+class GeminiLiveVoiceEngine(
+    context: Context,
+    private val settingsRepository: SettingsRepository,
+    private val visionPipeline: VisionPipeline,
+    private val customGestureRepository: CustomGestureRepository,
+    val gesturePromptBridge: VoiceGesturePromptBridge,
+    private val socialCompanionEngine: SocialCompanionEngine = SocialCompanionEngine(),
+    private val phoneControlGateway: HostPhoneControlGateway? = null,
+    private val webSocketClient: GeminiLiveWebSocketClient = GeminiLiveWebSocketClient(),
+    private val audioEngine: DuplexAudioEngine = DuplexAudioEngine(context)
+) : VoiceAssistantEngine {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val pendingGestureCache = PendingUnknownGestureCache()
+    private val toolHandler = VoiceToolHandler(
+        customGestureRepository = customGestureRepository,
+        pendingGestureCache = pendingGestureCache,
+        visionStateProvider = { visionPipeline.results.value },
+        onSetPreviewVisible = { visible -> settingsRepository.setShowCameraOverlay(visible) },
+        phoneControlGateway = phoneControlGateway,
+        isPhoneControlEnabled = { settingsRepository.settings.value.enableLocalPhoneControl },
+        onVoiceEvent = { evt -> _events.tryEmit(evt) }
+    )
+
+    private val _state = MutableStateFlow(VoiceState.OFFLINE)
+    override val state: StateFlow<VoiceState> = _state.asStateFlow()
+
+    private val _liveSnapshot = MutableStateFlow(VoiceLiveSnapshot())
+    override val liveSnapshot: StateFlow<VoiceLiveSnapshot> = _liveSnapshot.asStateFlow()
+
+    private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 32)
+    override val events: Flow<VoiceEvent> = _events.asSharedFlow()
+
+    private var videoStreamJob: Job? = null
+    private var contextSyncJob: Job? = null
+    private var captionFadeJob: Job? = null
+    private var hasVerifiedAudioHardware = false
+    private var loggedResponseAudioForTurn = false
+
+    @Volatile
+    private var userVoiceRmsActive = false
+    @Volatile
+    private var pendingVoiceLatencyStartMs = 0L
+    @Volatile
+    private var isExecutingToolCall = false
+
+    // Vision sync dedup & cooldown state
+    private var lastSyncedIdentity = ""
+    private var lastSyncedMode = ""
+    private var lastSyncedExpression = ""
+    private var lastContextPushMs = 0L
+    private val knownGestureReactTimestamps = HashMap<String, Long>()
+
+    init {
+        // Combine WebSocket state + AudioEngine speaking state into a unified VoiceState
+        scope.launch {
+            combine(
+                webSocketClient.connectionState,
+                audioEngine.isSpeakingOutput
+            ) { wsState, speaking ->
+                when (wsState) {
+                    VoiceState.CONNECTING -> VoiceState.CONNECTING
+                    VoiceState.ERROR -> VoiceState.ERROR
+                    VoiceState.OFFLINE -> VoiceState.OFFLINE
+                    VoiceState.LISTENING, VoiceState.SPEAKING -> {
+                        if (speaking) VoiceState.SPEAKING else VoiceState.LISTENING
+                    }
+                }
+            }.collect { unified ->
+                _state.value = unified
+                webSocketClient.markSpeakingState(unified == VoiceState.SPEAKING)
+            }
+        }
+
+        // Reflect live audio RMS level & mute flag
+        scope.launch {
+            combine(audioEngine.audioLevel, audioEngine.isMuted) { level, muted ->
+                level to muted
+            }.collect { (level, muted) ->
+                _liveSnapshot.update { it.copy(audioLevel = level, isMuted = muted) }
+            }
+        }
+
+        // Process incoming Gemini Live server messages
+        scope.launch {
+            webSocketClient.messages.collect { msg ->
+                handleServerMessage(msg)
+            }
+        }
+
+        // Listen to Phase 3 -> Phase 4 UnknownGestureHeld prompts
+        scope.launch {
+            gesturePromptBridge.unknownGesturePrompts.collect { event ->
+                handleUnknownGestureHeld(event)
+            }
+        }
+
+        // Phase 4.5 continuous SocialCompanionEngine ticker (tracks presence/emotion offline too; only speaks when LIVE)
+        scope.launch {
+            while (isActive) {
+                delay(SOCIAL_EVAL_INTERVAL_MS)
+                tickSocialCompanion()
+            }
+        }
+    }
+
+    override fun verifyAudioHardwareReadiness(hasMicPermission: Boolean) {
+        if (hasVerifiedAudioHardware && hasMicPermission) return
+        scope.launch {
+            val res = audioEngine.probeHardwareReadiness(hasMicPermission)
+            if (hasMicPermission && res.audioRecordInitOk && res.audioTrackInitOk) {
+                hasVerifiedAudioHardware = true
+            }
+            _liveSnapshot.update {
+                it.copy(
+                    audioHardwareReady = res.audioTrackInitOk && (!hasMicPermission || res.audioRecordInitOk),
+                    audioHardwareSummary = res.summary
+                )
+            }
+        }
+    }
+
+    override suspend fun startSession() {
+        val currentSettings = settingsRepository.settings.value
+        val apiKey = settingsRepository.getGeminiApiKey().trim()
+        if (apiKey.isEmpty()) {
+            val msg = "No Gemini API key configured. Open Settings to add and verify your key."
+            _liveSnapshot.update { it.copy(errorMessage = msg) }
+            _events.tryEmit(VoiceEvent.Error(msg))
+            return
+        }
+
+        stopSession()
+        _liveSnapshot.update {
+            it.copy(
+                errorMessage = null,
+                userCaption = "",
+                assistantCaption = "",
+                isWaitingForGestureAnswer = false
+            )
+        }
+
+        val audioStarted = audioEngine.start(
+            onCapturedPcmChunk = { pcmBytes ->
+                if (webSocketClient.isReady()) {
+                    webSocketClient.sendAudioChunk(pcmBytes)
+                }
+            },
+            onAudioError = { errMsg ->
+                _liveSnapshot.update { it.copy(errorMessage = errMsg) }
+                _events.tryEmit(VoiceEvent.Error(errMsg))
+                scope.launch { stopSession() }
+            },
+            onUserSpeechStateChanged = { speaking ->
+                userVoiceRmsActive = speaking
+                val nowMs = SystemClock.uptimeMillis()
+                if (speaking) {
+                    socialCompanionEngine.recordUserSpoke(nowMs)
+                } else if (webSocketClient.isReady() && _state.value == VoiceState.LISTENING) {
+                    pendingVoiceLatencyStartMs = nowMs
+                }
+            }
+        )
+        if (!audioStarted) {
+            return
+        }
+
+        visionPipeline.setVoiceSnapshotEnabled(
+            currentSettings.streamCameraToVoiceAi || currentSettings.askOutLoudOnUnknownGestures
+        )
+
+        webSocketClient.connect(
+            apiKey = apiKey,
+            modelId = currentSettings.liveModel.modelId,
+            voiceName = currentSettings.assistantVoice.voiceName,
+            onError = { errMsg ->
+                _liveSnapshot.update { it.copy(errorMessage = errMsg) }
+                _events.tryEmit(VoiceEvent.Error(errMsg))
+            }
+        )
+
+        startVideoStreamLoop()
+        startVisionContextSyncLoop()
+    }
+
+    override suspend fun stopSession() {
+        videoStreamJob?.cancel()
+        contextSyncJob?.cancel()
+        videoStreamJob = null
+        contextSyncJob = null
+        visionPipeline.setVoiceSnapshotEnabled(false)
+        pendingGestureCache.clear()
+        webSocketClient.disconnect()
+        audioEngine.stop()
+        _liveSnapshot.update {
+            it.copy(
+                isWaitingForGestureAnswer = false,
+                audioLevel = 0f
+            )
+        }
+        Log.i(TAG, "Gemini Live session stopped")
+    }
+
+    override fun setMuted(muted: Boolean) {
+        audioEngine.setMuted(muted)
+    }
+
+    override fun toggleMute(): Boolean {
+        val next = !audioEngine.isMuted.value
+        audioEngine.setMuted(next)
+        return next
+    }
+
+    override fun clearError() {
+        webSocketClient.clearErrorState()
+        _liveSnapshot.update { it.copy(errorMessage = null) }
+    }
+
+    override fun release() {
+        visionPipeline.setVoiceSnapshotEnabled(false)
+        webSocketClient.disconnect()
+        audioEngine.release()
+        scope.cancel()
+    }
+
+    private fun startVideoStreamLoop() {
+        videoStreamJob?.cancel()
+        videoStreamJob = scope.launch {
+            while (isActive) {
+                delay(VIDEO_STREAM_INTERVAL_MS)
+                val settings = settingsRepository.settings.value
+                visionPipeline.setVoiceSnapshotEnabled(
+                    settings.streamCameraToVoiceAi || settings.askOutLoudOnUnknownGestures
+                )
+                if (settings.streamCameraToVoiceAi && webSocketClient.isReady()) {
+                    val jpeg = visionPipeline.captureLatestJpegSnapshot(maxDimension = 512, quality = 65)
+                    if (jpeg != null) {
+                        webSocketClient.sendVideoFrame(jpeg)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startVisionContextSyncLoop() {
+        contextSyncJob?.cancel()
+        contextSyncJob = scope.launch {
+            while (isActive) {
+                delay(CONTEXT_POLL_INTERVAL_MS)
+                if (!webSocketClient.isReady()) continue
+                val settings = settingsRepository.settings.value
+                val vision = visionPipeline.results.value
+                val t = vision.telemetry
+                val nowMs = SystemClock.uptimeMillis()
+
+                // 1. Auto-react to known gestures only when toggle is ON + 10s cooldown per label
+                val activeGesture = t.activeGesture
+                if (settings.autoReactToKnownGestures &&
+                    activeGesture != null &&
+                    _state.value == VoiceState.LISTENING &&
+                    !pendingGestureCache.hasActivePending(nowMs)
+                ) {
+                    val lastReact = knownGestureReactTimestamps[activeGesture.label] ?: 0L
+                    if (nowMs - lastReact >= KNOWN_GESTURE_REACT_COOLDOWN_MS) {
+                        knownGestureReactTimestamps[activeGesture.label] = nowMs
+                        lastContextPushMs = nowMs
+                        pendingVoiceLatencyStartMs = nowMs
+                        webSocketClient.sendClientText(
+                            "[VISION_EVENT] The user is showing gesture '${activeGesture.label}' (${t.recognizedFace.displayLabel}, ${t.faceBehavior.sustainedEmotion.name}). Acknowledge naturally in one short friendly phrase.",
+                            turnComplete = true
+                        )
+                        continue
+                    }
+                }
+
+                // 2. Silent context updates on major transitions without spamming spoken output
+                val identity = t.recognizedFace.displayLabel
+                val mode = t.trackingMode.hudLabel
+                val expr = t.faceBehavior.sustainedEmotion.name
+                val majorChange = identity != lastSyncedIdentity || mode != lastSyncedMode
+                val minorChangeElapsed = (expr != lastSyncedExpression) && (nowMs - lastContextPushMs >= SILENT_CONTEXT_MIN_INTERVAL_MS)
+                val periodicRefresh = (nowMs - lastContextPushMs >= SILENT_CONTEXT_REFRESH_MS) && t.trackingMode != TrackingMode.SEARCHING
+
+                if (majorChange || minorChangeElapsed || periodicRefresh) {
+                    lastSyncedIdentity = identity
+                    lastSyncedMode = mode
+                    lastSyncedExpression = expr
+                    lastContextPushMs = nowMs
+                    val silentSummary = "[VISION_CONTEXT] mode=$mode person=$identity emotion=$expr instant=${t.faceBehavior.instantEmotion.name} attn=${t.faceBehavior.attention.hudLabel} gesture=${activeGesture?.label ?: "NONE"} fingers=${t.handSummary.totalRaisedCount}"
+                    webSocketClient.sendClientText(silentSummary, turnComplete = false)
+                }
+            }
+        }
+    }
+
+    private fun handleUnknownGestureHeld(event: GestureEvent.UnknownGestureHeld) {
+        val settings = settingsRepository.settings.value
+        if (!settings.askOutLoudOnUnknownGestures) return
+        if (_state.value != VoiceState.LISTENING) return
+        if (!webSocketClient.isReady()) return
+
+        val nowMs = SystemClock.uptimeMillis()
+        if (pendingGestureCache.hasActivePending(nowMs)) return
+
+        pendingGestureCache.cache(event, nowMs)
+        _liveSnapshot.update { it.copy(isWaitingForGestureAnswer = true) }
+
+        scope.launch {
+            visionPipeline.requestImmediateVoiceSnapshot()
+            delay(120L)
+            val freshJpeg = visionPipeline.captureLatestJpegSnapshot(maxDimension = 512, quality = 70)
+            if (freshJpeg != null) {
+                webSocketClient.sendVideoFrame(freshJpeg)
+            }
+            val prompt = "[SYSTEM_EVENT] The user has been holding an unrecognized ${event.handCount}-hand gesture steady for 1.5 seconds. Ask them out loud right now in one short friendly sentence what they are doing or what this gesture means. Once they tell you what it is, call the save_custom_gesture tool to remember it."
+            pendingVoiceLatencyStartMs = SystemClock.uptimeMillis()
+            webSocketClient.sendClientText(prompt, turnComplete = true)
+            Log.i(TAG, "Triggered proactive voice question for UnknownGestureHeld (${event.handCount}H)")
+        }
+    }
+
+    private fun tickSocialCompanion() {
+        val nowMs = SystemClock.uptimeMillis()
+        val settings = settingsRepository.settings.value
+        val vision = visionPipeline.results.value
+        val t = vision.telemetry
+        val localHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+
+        val eval = socialCompanionEngine.evaluate(
+            SocialCompanionEngine.EvaluationInput(
+                nowMs = nowMs,
+                localHourOfDay = localHour,
+                hasActiveTarget = t.hasActiveTarget && t.trackingMode != TrackingMode.SEARCHING,
+                faceScale = t.faceScale,
+                targetCenter = vision.primaryFace?.center,
+                recognizedUserName = t.recognizedFace.displayLabel,
+                mouthState = t.faceBehavior.mouthState,
+                instantEmotion = t.faceBehavior.instantEmotion,
+                sustainedEmotion = t.faceBehavior.sustainedEmotion,
+                isVoiceSessionListening = webSocketClient.isReady() && _state.value == VoiceState.LISTENING,
+                isAssistantSpeaking = _state.value == VoiceState.SPEAKING,
+                isUserVoiceActive = userVoiceRmsActive,
+                isToolOrGestureFlowBusy = isExecutingToolCall || pendingGestureCache.hasActivePending(nowMs),
+                proactivityMode = settings.companionProactivity,
+                reactToAbsenceAndSuddenAppearance = settings.reactToAbsenceAndSuddenAppearance,
+                empatheticEmotionCheckIns = settings.empatheticEmotionCheckIns
+            )
+        )
+
+        val trigger = eval.trigger ?: return
+        if (webSocketClient.isReady() && _state.value == VoiceState.LISTENING) {
+            pendingVoiceLatencyStartMs = nowMs
+            webSocketClient.sendClientText(trigger.prompt, turnComplete = true)
+            Log.i(TAG, "Dispatched SocialCompanion trigger=${trigger.eventType}")
+        }
+    }
+
+    private fun handleServerMessage(msg: LiveServerMessage) {
+        when (msg) {
+            is LiveServerMessage.SetupComplete -> {
+                loggedResponseAudioForTurn = false
+                pendingVoiceLatencyStartMs = 0L
+                socialCompanionEngine.recordAssistantOrToolActivity(SystemClock.uptimeMillis())
+                _liveSnapshot.update { it.copy(errorMessage = null) }
+            }
+            is LiveServerMessage.AudioChunk -> {
+                val startMs = pendingVoiceLatencyStartMs
+                if (startMs > 0L) {
+                    val lat = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(1L)
+                    pendingVoiceLatencyStartMs = 0L
+                    _liveSnapshot.update { it.copy(voiceLatencyMs = lat) }
+                    Log.i(TAG, "First playback audio byte: voiceLatencyMs=${lat}ms (${msg.pcmBytes.size}B chunk)")
+                } else if (!loggedResponseAudioForTurn) {
+                    Log.i(TAG, "Receiving Gemini Live 24kHz PCM response audio (${msg.pcmBytes.size}B chunk)")
+                }
+                loggedResponseAudioForTurn = true
+                audioEngine.enqueuePlaybackAudio(msg.pcmBytes)
+            }
+            is LiveServerMessage.Interrupted -> {
+                loggedResponseAudioForTurn = false
+                pendingVoiceLatencyStartMs = 0L
+                audioEngine.flushPlayback()
+            }
+            is LiveServerMessage.InputTranscription -> {
+                Log.i(TAG, "User speech: ${msg.text}")
+                val nowMs = SystemClock.uptimeMillis()
+                socialCompanionEngine.recordUserSpoke(nowMs)
+                if (pendingVoiceLatencyStartMs == 0L) {
+                    pendingVoiceLatencyStartMs = nowMs
+                }
+                updateCaption(isUser = true, chunk = msg.text)
+                _events.tryEmit(VoiceEvent.TranscriptReceived(msg.text, isFinal = true))
+            }
+            is LiveServerMessage.OutputTranscription -> {
+                Log.i(TAG, "DeskBot speech: ${msg.text}")
+                updateCaption(isUser = false, chunk = msg.text)
+                _events.tryEmit(VoiceEvent.AssistantResponse(msg.text))
+            }
+            is LiveServerMessage.ModelText -> {
+                if (_liveSnapshot.value.assistantCaption.isBlank()) {
+                    updateCaption(isUser = false, chunk = msg.text)
+                }
+            }
+            is LiveServerMessage.ToolCalls -> {
+                val nowMs = SystemClock.uptimeMillis()
+                isExecutingToolCall = true
+                try {
+                    for (call in msg.calls) {
+                        val result = toolHandler.execute(call, nowMs)
+                        pendingVoiceLatencyStartMs = SystemClock.uptimeMillis()
+                        webSocketClient.sendToolResponse(result.toolResponseJson)
+                        Log.i(TAG, "Executed Live tool=${call.name} learned=${result.learnedGestureName ?: "-"}")
+                        if (call.name == "save_custom_gesture") {
+                            _liveSnapshot.update { it.copy(isWaitingForGestureAnswer = false) }
+                        }
+                    }
+                } finally {
+                    isExecutingToolCall = false
+                    socialCompanionEngine.recordAssistantOrToolActivity(SystemClock.uptimeMillis())
+                }
+            }
+            is LiveServerMessage.TurnComplete -> {
+                loggedResponseAudioForTurn = false
+                // Keep captions readable briefly, then fade
+                scheduleCaptionFade()
+            }
+            is LiveServerMessage.Error -> {
+                _liveSnapshot.update { it.copy(errorMessage = msg.message) }
+                _events.tryEmit(VoiceEvent.Error(msg.message))
+            }
+        }
+    }
+
+    private fun updateCaption(isUser: Boolean, chunk: String) {
+        val clean = chunk.trim()
+        if (clean.isEmpty()) return
+        _liveSnapshot.update { cur ->
+            if (isUser) {
+                cur.copy(userCaption = appendTranscript(cur.userCaption, clean), assistantCaption = cur.assistantCaption)
+            } else {
+                cur.copy(assistantCaption = appendTranscript(cur.assistantCaption, clean))
+            }
+        }
+        scheduleCaptionFade()
+    }
+
+    private fun appendTranscript(existing: String, addition: String): String {
+        val merged = if (existing.isBlank()) addition else "$existing $addition"
+        return if (merged.length > 160) merged.takeLast(160) else merged
+    }
+
+    private fun scheduleCaptionFade() {
+        captionFadeJob?.cancel()
+        captionFadeJob = scope.launch {
+            delay(CAPTION_FADE_MS)
+            _liveSnapshot.update { it.copy(userCaption = "", assistantCaption = "") }
+        }
+    }
+
+    companion object {
+        private const val TAG = "DeskBotVoice"
+        private const val VIDEO_STREAM_INTERVAL_MS = 2_000L // 0.5 FPS low-data stream
+        private const val SOCIAL_EVAL_INTERVAL_MS = 500L
+        private const val CONTEXT_POLL_INTERVAL_MS = 1_000L
+        private const val SILENT_CONTEXT_MIN_INTERVAL_MS = 4_000L
+        private const val SILENT_CONTEXT_REFRESH_MS = 8_000L
+        private const val KNOWN_GESTURE_REACT_COOLDOWN_MS = 10_000L
+        private const val CAPTION_FADE_MS = 6_000L
+    }
+}

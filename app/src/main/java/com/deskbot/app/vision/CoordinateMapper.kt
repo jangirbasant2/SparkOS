@@ -1,5 +1,6 @@
 package com.deskbot.app.vision
 
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -28,6 +29,19 @@ data class ViewRect(
 }
 
 /**
+ * Pixel crop rectangle in upright frame coordinates for ROI hand re-lock retries.
+ */
+data class PixelCropRect(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+) {
+    val width: Int get() = (right - left).coerceAtLeast(1)
+    val height: Int get() = (bottom - top).coerceAtLeast(1)
+}
+
+/**
  * Lightweight normalized pose landmark input decoupled from MediaPipe Java classes for JVM unit testing.
  */
 data class PoseLandmarkInput(
@@ -37,10 +51,12 @@ data class PoseLandmarkInput(
 )
 
 /**
- * Exponential Moving Average (EMA) smoother with brief-dropout hold for motor-ready tracking output.
+ * Velocity-adaptive (One Euro style) smoother with brief-dropout hold for motor-ready face tracking.
+ * Snaps rapidly during fast movements (alpha -> 0.90) and settles cleanly when steady (alpha ~ 0.35).
  */
 class TrackingSmoother(
-    private val alpha: Float = DEFAULT_EMA_ALPHA,
+    private val minAlpha: Float = 0.35f,
+    private val maxAlpha: Float = 0.90f,
     private val dropoutHoldMs: Long = DEFAULT_DROPOUT_HOLD_MS
 ) {
     private var smoothedBox: NormalizedRect? = null
@@ -80,6 +96,11 @@ class TrackingSmoother(
             smoothedOffsetY = rawOffsetY
             smoothedScale = rawScale
         } else {
+            val dtSec = ((nowMs - lastDetectionMs).coerceAtLeast(8L)) / 1000f
+            val speed = hypot(rawCenter.x - prevCenter.x, rawCenter.y - prevCenter.y) / dtSec
+            val speedNorm = (speed / 0.8f).coerceIn(0f, 1f)
+            val alpha = minAlpha + (maxAlpha - minAlpha) * speedNorm
+
             smoothedBox = NormalizedRect(
                 left = lerp(prevBox.left, target.boundingBox.left, alpha).coerceIn(0f, 1f),
                 top = lerp(prevBox.top, target.boundingBox.top, alpha).coerceIn(0f, 1f),
@@ -191,21 +212,68 @@ class TrackingSmoother(
 }
 
 /**
- * Pure coordinate geometry utilities for converting MediaPipe face/pose landmarks into:
- * 1) Normalized upright bounding boxes and motor-offset telemetry (`offsetX`, `offsetY`, `faceScale`)
- * 2) Screen-space pixel coordinates aligned with CameraX `PreviewView` scaling (`FILL_CENTER` / `FIT_CENTER`)
+ * Pure coordinate geometry utilities for converting raw CameraX / MediaPipe coordinates into:
+ * 1) Upright preview-aligned [0, 1] landmarks (`rawToUprightPreview`)
+ * 2) Normalized bounding boxes, pose targets, and wrist-fallback hand targets
+ * 3) Screen-space pixel coordinates aligned with CameraX `PreviewView` scaling
  */
 object CoordinateMapper {
 
     private val POSE_HEAD_INDICES = intArrayOf(0, 2, 5, 7, 8)
     private const val POSE_LEFT_SHOULDER = 11
     private const val POSE_RIGHT_SHOULDER = 12
+    private const val POSE_LEFT_ELBOW = 13
+    private const val POSE_RIGHT_ELBOW = 14
+    private const val POSE_LEFT_WRIST = 15
+    private const val POSE_RIGHT_WRIST = 16
+    private const val POSE_LEFT_PINKY = 17
+    private const val POSE_RIGHT_PINKY = 18
+    private const val POSE_LEFT_INDEX = 19
+    private const val POSE_RIGHT_INDEX = 20
+    private const val POSE_LEFT_THUMB = 21
+    private const val POSE_RIGHT_THUMB = 22
+
     private const val MIN_POSE_VISIBILITY = 0.35f
+    private const val MIN_ARM_VISIBILITY = 0.30f
+
+    /**
+     * Converts normalized coordinates returned by MediaPipe from an unrotated raw input buffer
+     * (with `ImageProcessingOptions.setRotationDegrees(rotationDegrees)`) into upright
+     * preview-oriented [0, 1] coordinates, applying horizontal mirroring for front camera.
+     */
+    fun rawToUprightPreview(
+        rawX: Float,
+        rawY: Float,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ): NormalizedPoint {
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val ux: Float
+        val uy: Float
+        when (normRot) {
+            90 -> {
+                ux = 1f - rawY
+                uy = rawX
+            }
+            180 -> {
+                ux = 1f - rawX
+                uy = 1f - rawY
+            }
+            270 -> {
+                ux = rawY
+                uy = 1f - rawX
+            }
+            else -> {
+                ux = rawX
+                uy = rawY
+            }
+        }
+        val finalX = if (mirrorHorizontally) 1f - ux else ux
+        return NormalizedPoint(finalX, uy)
+    }
 
     /**
      * Computes a padded normalized bounding box around a set of upright face landmarks.
-     * Supports raw landmarks slightly beyond [0, 1] near extreme screen edges and clamps
-     * only the final box so center tracking remains accurate right up to the edges.
      */
     fun computeFaceBoundingBox(
         landmarks: List<NormalizedPoint>,
@@ -245,10 +313,6 @@ object CoordinateMapper {
 
     /**
      * Computes a full-room head/upper-torso target from MediaPipe Pose 33-landmark output.
-     *
-     * - When head landmarks (nose `0`, eyes `2/5`, ears `7/8`) are visible, frames the head directly.
-     * - When the user's back is turned or head visibility is low, computes the shoulder midpoint
-     *   (`11`, `12`) shifted upward toward the head.
      */
     fun computePoseTarget(
         landmarks: List<PoseLandmarkInput>,
@@ -320,7 +384,6 @@ object CoordinateMapper {
             )
         }
 
-        // Back turned or low head visibility: fall back to shoulder midpoint shifted upward toward head
         if (leftShoulder != null && rightShoulder != null) {
             val midX = ((leftShoulder.x + rightShoulder.x) * 0.5f).coerceIn(0f, 1f)
             val midY = (leftShoulder.y + rightShoulder.y) * 0.5f
@@ -344,7 +407,6 @@ object CoordinateMapper {
             )
         }
 
-        // Extreme edge partial person: single visible head landmark or single shoulder
         val fallbackAnchor = visibleHead.firstOrNull() ?: leftShoulder ?: rightShoulder ?: return null
         val cx = fallbackAnchor.x.coerceIn(0f, 1f)
         val cy = (if (visibleHead.isEmpty()) fallbackAnchor.y - 0.07f else fallbackAnchor.y).coerceIn(0f, 1f)
@@ -365,10 +427,152 @@ object CoordinateMapper {
     }
 
     /**
-     * Multi-person tie-breaker:
-     * - When [previousCenter] is known, prioritizes the target closest to the previous tracked position.
-     * - When acquiring fresh, prioritizes the largest and most centered person.
+     * Extracts glove-friendly wrist/forearm fallback targets from Pose arm landmarks:
+     * - Pose Left arm: elbow 13 -> wrist 15 -> pinky/index/thumb (17, 19, 21)
+     * - Pose Right arm: elbow 14 -> wrist 16 -> pinky/index/thumb (18, 20, 22)
      */
+    fun extractPoseArmFallbacks(
+        landmarks: List<PoseLandmarkInput>,
+        poseInputIsMirrored: Boolean
+    ): List<HandDetectionData> {
+        if (landmarks.size < 23) return emptyList()
+
+        val result = ArrayList<HandDetectionData>(2)
+
+        fun buildArm(
+            rawSide: String,
+            elbowIdx: Int,
+            wristIdx: Int,
+            tipIndices: IntArray
+        ) {
+            val wristLm = landmarks[wristIdx]
+            if (wristLm.visibility < MIN_ARM_VISIBILITY) return
+            if (wristLm.x !in -0.05f..1.05f || wristLm.y !in -0.05f..1.05f) return
+
+            val wristPt = HandLandmarkPoint(
+                x = wristLm.x.coerceIn(0f, 1f),
+                y = wristLm.y.coerceIn(0f, 1f)
+            )
+            val elbowLm = landmarks[elbowIdx].takeIf { it.visibility >= MIN_ARM_VISIBILITY }
+            val elbowPt = elbowLm?.let {
+                HandLandmarkPoint(x = it.x.coerceIn(0f, 1f), y = it.y.coerceIn(0f, 1f))
+            }
+
+            val visibleTips = buildList {
+                for (idx in tipIndices) {
+                    val lm = landmarks[idx]
+                    if (lm.visibility >= MIN_ARM_VISIBILITY) {
+                        add(lm)
+                    }
+                }
+            }
+            val palmPt = if (visibleTips.isNotEmpty()) {
+                val avgX = visibleTips.sumOf { it.x.toDouble() }.toFloat() / visibleTips.size
+                val avgY = visibleTips.sumOf { it.y.toDouble() }.toFloat() / visibleTips.size
+                HandLandmarkPoint(x = avgX.coerceIn(0f, 1f), y = avgY.coerceIn(0f, 1f))
+            } else if (elbowPt != null) {
+                val dx = wristPt.x - elbowPt.x
+                val dy = wristPt.y - elbowPt.y
+                HandLandmarkPoint(
+                    x = (wristPt.x + dx * 0.25f).coerceIn(0f, 1f),
+                    y = (wristPt.y + dy * 0.25f).coerceIn(0f, 1f)
+                )
+            } else {
+                wristPt
+            }
+
+            val handedness = HandFingerAnalyzer.resolveHandedness(
+                rawCategoryName = rawSide,
+                isMirrored = poseInputIsMirrored
+            )
+
+            result.add(
+                HandDetectionData(
+                    handIndex = result.size,
+                    handedness = handedness,
+                    confidence = wristLm.visibility,
+                    landmarks = emptyList(),
+                    boneConnections = emptyList(),
+                    fingers = FingerStates(),
+                    raisedFingerCount = 0,
+                    trackingSource = TrackingSource.WRIST_FALLBACK,
+                    elbowPoint = elbowPt,
+                    wristPoint = wristPt,
+                    palmPointerPoint = palmPt
+                )
+            )
+        }
+
+        buildArm("Left", POSE_LEFT_ELBOW, POSE_LEFT_WRIST, intArrayOf(POSE_LEFT_PINKY, POSE_LEFT_INDEX, POSE_LEFT_THUMB))
+        buildArm("Right", POSE_RIGHT_ELBOW, POSE_RIGHT_WRIST, intArrayOf(POSE_RIGHT_PINKY, POSE_RIGHT_INDEX, POSE_RIGHT_THUMB))
+        return result
+    }
+
+    /**
+     * Merges full 21-landmark [HandDetectionData] from HandLandmarker with Pose wrist fallbacks
+     * when fewer than 2 hands are locked (e.g., wearing gloves or rapid motion).
+     */
+    fun mergeHandsWithWristFallback(
+        skeletonHands: List<HandDetectionData>,
+        poseFallbacks: List<HandDetectionData>
+    ): List<HandDetectionData> {
+        if (skeletonHands.size >= 2 || poseFallbacks.isEmpty()) {
+            return skeletonHands
+        }
+        val merged = ArrayList<HandDetectionData>(2)
+        merged.addAll(skeletonHands)
+
+        for (fallback in poseFallbacks) {
+            if (merged.size >= 2) break
+            val hasSameSide = merged.any { existing ->
+                existing.handedness != Handedness.UNKNOWN && existing.handedness == fallback.handedness
+            }
+            val anchor = fallback.palmPointerPoint ?: fallback.wristPoint
+            val overlapsExisting = anchor != null && merged.any { existing ->
+                val wrist = existing.wristPoint ?: existing.landmarks.firstOrNull()
+                wrist != null && hypot(wrist.x - anchor.x, wrist.y - anchor.y) < 0.16f
+            }
+            if (!hasSameSide && !overlapsExisting) {
+                merged.add(fallback.copy(handIndex = merged.size))
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Computes an upright pixel crop region centered around a wrist/palm anchor for contrast-enhanced ROI retry.
+     */
+    fun computeWristRoiCropRect(
+        anchor: NormalizedPoint,
+        frameWidth: Int,
+        frameHeight: Int,
+        roiFractionOfWidth: Float = 0.28f
+    ): PixelCropRect? {
+        if (frameWidth <= 0 || frameHeight <= 0) return null
+        val size = (frameWidth * roiFractionOfWidth).toInt().coerceIn(96, min(frameWidth, frameHeight))
+        val cx = (anchor.x * frameWidth).toInt()
+        val cy = (anchor.y * frameHeight).toInt()
+        val half = size / 2
+        val left = (cx - half).coerceIn(0, (frameWidth - size).coerceAtLeast(0))
+        val top = (cy - half).coerceIn(0, (frameHeight - size).coerceAtLeast(0))
+        val right = (left + size).coerceAtMost(frameWidth)
+        val bottom = (top + size).coerceAtMost(frameHeight)
+        if (right <= left || bottom <= top) return null
+        return PixelCropRect(left, top, right, bottom)
+    }
+
+    fun mapRoiPointToFrame(
+        roiX: Float,
+        roiY: Float,
+        crop: PixelCropRect,
+        frameWidth: Int,
+        frameHeight: Int
+    ): NormalizedPoint {
+        val x = ((crop.left + roiX * crop.width) / frameWidth.toFloat()).coerceIn(0f, 1f)
+        val y = ((crop.top + roiY * crop.height) / frameHeight.toFloat()).coerceIn(0f, 1f)
+        return NormalizedPoint(x, y)
+    }
+
     fun selectBestTargetIndex(
         candidates: List<FaceDetectionData>,
         previousCenter: NormalizedPoint?
@@ -408,9 +612,6 @@ object CoordinateMapper {
         return bestIdx
     }
 
-    /**
-     * Computes normalized motor-offset telemetry relative to the frame center `(0.5, 0.5)`.
-     */
     fun computeTelemetry(
         primaryFace: FaceDetectionData?,
         faceCount: Int,
@@ -449,9 +650,6 @@ object CoordinateMapper {
         )
     }
 
-    /**
-     * Selects the largest face by area as the primary tracking target.
-     */
     fun selectPrimaryFaceIndex(boxes: List<NormalizedRect>): Int {
         if (boxes.isEmpty()) return -1
         var bestIdx = 0
@@ -466,14 +664,6 @@ object CoordinateMapper {
         return bestIdx
     }
 
-    /**
-     * Maps a normalized upright point [0, 1] from an analyzed image of size [frameWidth] x [frameHeight]
-     * onto a Compose view of size [viewWidth] x [viewHeight], matching CameraX PreviewView scaling
-     * (`FILL_CENTER` or `FIT_CENTER`).
-     *
-     * When [previewWidth] and [previewHeight] are provided and differ in aspect ratio from the
-     * analyzed frame, adjusts for sensor center-cropping between Preview and ImageAnalysis.
-     */
     fun mapNormalizedPointToView(
         point: NormalizedPoint,
         frameWidth: Int,
@@ -488,20 +678,23 @@ object CoordinateMapper {
             return ViewPoint(point.x * viewWidth, point.y * viewHeight)
         }
 
-        val effectiveW: Float
-        val effectiveH: Float
         if (previewWidth > 0 && previewHeight > 0) {
             val frameAspect = frameWidth.toFloat() / frameHeight.toFloat()
             val previewAspect = previewWidth.toFloat() / previewHeight.toFloat()
-            if (kotlin.math.abs(frameAspect - previewAspect) > 0.02f) {
-                // Re-project analysis coordinates into preview FOV if aspect ratios differ slightly
-                effectiveW = previewWidth.toFloat()
-                effectiveH = previewHeight.toFloat()
+            if (abs(frameAspect - previewAspect) > 0.02f) {
                 val cropScaleX = if (previewAspect > frameAspect) 1f else previewAspect / frameAspect
                 val cropScaleY = if (previewAspect > frameAspect) frameAspect / previewAspect else 1f
                 val adjustedX = (point.x - 0.5f) / cropScaleX + 0.5f
                 val adjustedY = (point.y - 0.5f) / cropScaleY + 0.5f
-                return projectToView(adjustedX, adjustedY, effectiveW, effectiveH, viewWidth, viewHeight, fillCenter)
+                return projectToView(
+                    adjustedX,
+                    adjustedY,
+                    previewWidth.toFloat(),
+                    previewHeight.toFloat(),
+                    viewWidth,
+                    viewHeight,
+                    fillCenter
+                )
             }
         }
 

@@ -79,8 +79,8 @@ class CoordinateMapperTest {
     }
 
     @Test
-    fun `tracking smoother applies EMA smoothing and holds 400ms dropout`() {
-        val smoother = TrackingSmoother(alpha = 0.35f, dropoutHoldMs = 400L)
+    fun `tracking smoother applies velocity-adaptive smoothing and holds 400ms dropout`() {
+        val smoother = TrackingSmoother(minAlpha = 0.35f, maxAlpha = 0.90f, dropoutHoldMs = 400L)
         val first = FaceDetectionData(
             id = 0,
             boundingBox = NormalizedRect(0.4f, 0.4f, 0.6f, 0.6f),
@@ -90,7 +90,7 @@ class CoordinateMapperTest {
         assertEquals(0f, t1.offsetX, 1e-4f)
         assertEquals(TrackingMode.FACE, t1.trackingMode)
 
-        // Sudden jump in raw center to 1.0 -> smoothed moves by alpha = 0.35
+        // Sudden fast jump in raw center to 1.0 (0.5 in 40ms -> speed 12.5/s -> maxAlpha 0.90 snaps cleanly)
         val second = FaceDetectionData(
             id = 0,
             boundingBox = NormalizedRect(0.8f, 0.4f, 1.0f, 0.6f),
@@ -98,7 +98,7 @@ class CoordinateMapperTest {
             isPoseFallback = true
         )
         val (_, t2) = smoother.updateWithTarget(second, TrackingMode.FULL_ROOM, 0, 1, 25f, 15L, 1040L)
-        assertEquals(0.35f, t2.offsetX, 1e-4f)
+        assertEquals(0.90f, t2.offsetX, 1e-4f)
         assertEquals(TrackingMode.FULL_ROOM, t2.trackingMode)
 
         // Brief dropout at +250ms (<= 400ms): holds target smoothly
@@ -106,13 +106,45 @@ class CoordinateMapperTest {
         assertNotNull(heldTarget)
         assertTrue(tHold.hasActiveTarget)
         assertTrue(tHold.isHoldActive)
-        assertEquals(0.35f, tHold.offsetX, 1e-4f)
+        assertEquals(0.90f, tHold.offsetX, 1e-4f)
 
         // Long dropout at +500ms (> 400ms): resets to SEARCHING
         val (clearedTarget, tLost) = smoother.updateWithNoDetection(second, 25f, 10L, 1541L)
         assertNull(clearedTarget)
         assertFalse(tLost.hasActiveTarget)
         assertEquals(TrackingMode.SEARCHING, tLost.trackingMode)
+    }
+
+    @Test
+    fun `rawToUprightPreview handles rotations and front camera mirroring`() {
+        val rot0Mirror = CoordinateMapper.rawToUprightPreview(0.2f, 0.3f, 0, mirrorHorizontally = true)
+        assertEquals(0.8f, rot0Mirror.x, 1e-4f)
+        assertEquals(0.3f, rot0Mirror.y, 1e-4f)
+
+        val rot90 = CoordinateMapper.rawToUprightPreview(0.2f, 0.1f, 90, mirrorHorizontally = false)
+        assertEquals(0.9f, rot90.x, 1e-4f)
+        assertEquals(0.2f, rot90.y, 1e-4f)
+
+        val rot180Mirror = CoordinateMapper.rawToUprightPreview(0.2f, 0.3f, 180, mirrorHorizontally = true)
+        assertEquals(0.2f, rot180Mirror.x, 1e-4f)
+        assertEquals(0.7f, rot180Mirror.y, 1e-4f)
+    }
+
+    @Test
+    fun `extractPoseArmFallbacks and mergeHandsWithWristFallback track gloved hands`() {
+        val poseLandmarks = MutableList(23) { PoseLandmarkInput(0.5f, 0.5f, 0.0f) }
+        poseLandmarks[13] = PoseLandmarkInput(0.25f, 0.70f, 0.9f) // left elbow
+        poseLandmarks[15] = PoseLandmarkInput(0.30f, 0.50f, 0.9f) // left wrist
+        poseLandmarks[19] = PoseLandmarkInput(0.32f, 0.42f, 0.8f) // left index
+
+        val fallbacks = CoordinateMapper.extractPoseArmFallbacks(poseLandmarks, poseInputIsMirrored = false)
+        assertEquals(1, fallbacks.size)
+        assertEquals(Handedness.LEFT, fallbacks[0].handedness)
+        assertEquals(TrackingSource.WRIST_FALLBACK, fallbacks[0].trackingSource)
+
+        val merged = CoordinateMapper.mergeHandsWithWristFallback(emptyList(), fallbacks)
+        assertEquals(1, merged.size)
+        assertEquals(TrackingSource.WRIST_FALLBACK, merged[0].trackingSource)
     }
 
     @Test

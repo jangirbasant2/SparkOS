@@ -11,8 +11,10 @@ To allow each phase to drop in without refactoring earlier phases, the codebase 
 | Package | Phase Introduced | Responsibility |
 | :--- | :--- | :--- |
 | `core/config` | **Phase 1** | App settings, encrypted Gemini API key storage (`EncryptedSharedPreferences`), REST API key verification, permission state. |
-| `vision` | **Phase 1+** | CameraX (`Preview` + `ImageAnalysis`) + MediaPipe Tasks Vision pipeline. Phase 1 implements `FaceLandmarker` LIVE_STREAM tracking & motor-offset math; Phases 2–3 plug in `HandLandmarker`, expression blendshapes, and identity recognition. |
-| `voice` | **Phase 3–4** (stub in Phase 1) | Audio capture/playback and Gemini Live API bidirectional streaming loop (`VoiceAssistantEngine`), including interactive gesture clarification prompts. |
+| `vision` | **Phase 1+** | CameraX (`Preview` + `ImageAnalysis`) + MediaPipe Tasks Vision pipeline. Phase 1–3 implements `FaceLandmarker` LIVE_STREAM tracking, `HandLandmarker`, identity & custom gestures; Phase 4.5 upgrades FACS 7-state emotion classification (`HAPPY`, `ANGRY`, `SAD`, `SURPRISED`, `FOCUSED`, `DROWSY`, `NEUTRAL`) with L/R blendshape averaging & 1.8s anti-flicker filter. |
+| `voice` | **Phase 3–4.5** | Bidirectional Gemini Live WebSocket client (`voice/live`), low-latency 30ms capture / `PERFORMANCE_MODE_LOW_LATENCY` 24 kHz playback (`voice/audio`), tuned `v1beta` VAD + context compression, and tool dispatch (`voice/bridge`). |
+| `social` | **Phase 4.5** | Human-like proactive companion etiquette engine (`SocialCompanionEngine`): presence/absence (`PRESENT -> BRIEF_ABSENCE -> ABSENT_CALLED -> AWAY_QUIET -> SUDDEN_APPEARANCE`), empathetic emotion check-ins, and ignore back-off guardrails. |
+| `devicecontrol` | **Phase 4.5** | Strictly local Android host phone control (`LocalPhoneController` + opt-in `DeskBotAccessibilityService`) for battery/time/volume telemetry, media keys, torch, brightness, app launch, alarms/timers, and global navigation. |
 | `avatar` | **Phase 5** (stub in Phase 1) | Custom pixel-art animated companion face (`AvatarRenderer`) driven by real-time face tracking gaze (`offsetX`/`offsetY`), emotion state, and speech cadence. |
 | `smarthome` | **Phase 6** (stub in Phase 1) | Local Wi-Fi / mobile hotspot LAN device discovery & control (`SmartHomeController`), starting with room smart lighting. |
 | `hardware` | **Phase 10–12** (stub in Phase 1) | Physical robot actuator bridge (`RobotActuatorController`) over USB-OTG, Wi-Fi, or Bluetooth to a Raspberry Pi 3B / microcontroller for pan-tilt servos, wheel drive, and Type-C dock alignment. |
@@ -21,27 +23,36 @@ To allow each phase to drop in without refactoring earlier phases, the codebase 
 
 ## Phase Breakdown (Phases 1–12)
 
-### Phase 1 — Landscape Face Tracking, Motor Telemetry & Config *(Current Implementation)*
+### Phase 1 — Landscape Face Tracking, Motor Telemetry & Config *(Completed)*
 - **Orientation Lock:** Entire app locked to `sensorLandscape`.
-- **On-Device Vision:** CameraX `Preview` + `ImageAnalysis` (`STRATEGY_KEEP_ONLY_LATEST`) feeding MediaPipe `FaceLandmarker` (`RunningMode.LIVE_STREAM`) with bundled `face_landmarker.task` in `assets/` for 100% offline inference.
-- **Coordinate Accuracy:** Rotation-aware coordinate normalization and front-camera horizontal mirroring so HUD bounding boxes, center dots, and landmark reticles align tightly with the live camera preview.
-- **Motor-Offset Telemetry:** Computes normalized error relative to frame center:
-  - `offsetX` ∈ `[-1.0, +1.0]` (pan error: negative = left, positive = right)
-  - `offsetY` ∈ `[-1.0, +1.0]` (tilt error: negative = up, positive = down)
-  - `faceScale` ∈ `[0.0, 1.0]` (bounding box area ratio as distance proxy)
-  - Live FPS counter, inference latency (ms), and detected face count.
-- **Robotics HUD UI:** High-contrast black background, `#B8FF00` lime-green reticle/bounding box, floating controls for Settings, Front/Back Camera Switch, and Preview Visibility toggle (switches to clean dark standby tracking mode).
-- **Settings:** Toggles for camera feed/debug overlay and motor telemetry, encrypted Gemini API key input + live REST API verification (`Connected` / `Invalid Key`), and Camera/Microphone permission status controls.
+- **On-Device Hybrid Vision:** CameraX `Preview` + `ImageAnalysis` (`1280x720`, `STRATEGY_KEEP_ONLY_LATEST`) feeding MediaPipe `FaceLandmarker` (478 landmarks + blendshapes) with `PoseLandmarker Lite` full-room fallback (`MODE: FACE` / `MODE: FULL-ROOM`), EMA smoothing, and 400ms dropout hold.
+- **Coordinate Accuracy:** Rotation-aware coordinate normalization, front-camera horizontal mirroring, and `PreviewView` aspect-ratio projection across edge-to-edge screen bounds.
+- **Motor-Offset Telemetry:** Computes normalized error (`offsetX`, `offsetY` in `[-1.0, +1.0]`, `faceScale`, FPS, latency).
+- **Robotics HUD & Settings:** High-contrast black + `#B8FF00` HUD, standby mode, encrypted Gemini API key storage + live REST verification, and Camera/Mic permission controls.
 
-### Phase 2 — Two-Hand, 10-Finger Landmark Tracking
-- Integrate MediaPipe `HandLandmarker` (`numHands = 2`) into the `vision` pipeline alongside face tracking.
-- Expose 21 3D landmarks per hand (42 total landmarks across 10 fingers) via `VisionResult.hands`.
-- Add finger-extension states, pinch/distance heuristics, and optional HUD skeleton overlay.
+### Phase 2 — Two-Hand, 10-Finger Landmark Tracking & Face Contours *(Completed)*
+- Integrated MediaPipe `HandLandmarker` (`numHands = 2`, 42 landmarks across 10 fingers) off the main thread with mirrored handedness correction (`L` / `R`).
+- Added rotation-invariant 5-digit extension state (`thumb`, `index`, `middle`, `ring`, `pinky`) and combined totals (`L:0-5`, `R:0-5`, `TOT:0-10`).
+- Upgraded close-range `FaceLandmarker` overlay with full left/right eye outlines, iris centers, inner/outer lip contours, and 500ms rolling-window `MOUTH: IDLE / OPEN / TALKING` detection + `smileScore` / `isBlinking`.
+- Added Settings toggles for **Show Face Contours** and **Enable 10-Finger Hand Tracking**.
 
-### Phase 3–4 — Face Recognition, Expressions, Custom Gestures & Gemini Live Voice Loop
-- **Face Recognition & Expressions:** Enable MediaPipe `outputFaceBlendshapes` (smile, blink, brow raise, jaw open, gaze) and add on-device face embeddings (`FaceIdentityRecognizer`) to distinguish known household users.
-- **Custom Gesture Recognition:** Classify geometric + temporal hand poses (`HEART`, `THUMBS_UP`, `OK`, `CROSS`) and store user-defined gesture mappings.
-- **Gemini Live Voice Loop (`voice`):** Full-duplex low-latency audio streaming over Gemini Live API (`RECORD_AUDIO` permission already prepped in Phase 1 Settings). When an unrecognized gesture is held, DeskBot verbally asks the user via voice ("I don't recognize that gesture yet—what should it mean?") and records the label.
+### Phase 3 — On-Device Face Recognition, Facial Behavior & Custom Gesture Engine *(Completed)*
+- **Geometric Face Recognition (`vision/recognition`):** Scale-, translation-, and roll-invariant 24-dim rigid landmark descriptor + front-facing yaw gate (`MAX_YAW_ASYMMETRY = 0.25`), 5-sample (~3s) enrollment, JSON persistence (`deskbot_face_profiles.json`), 500ms temporal majority vote (`NAME` / `GUEST` in `MODE: FACE`, `TRACKING` in `FULL-ROOM`), and HUD bounding-box header badge.
+- **Facial Behavior & Attention (`vision/behavior`):** `FacialBehaviorClassifier` consuming all 52 `FaceLandmarker` blendshapes with ~300ms hysteresis for `SMILING`, `SURPRISED`, `FOCUSED`, `DROWSY`, `TALKING`, `NEUTRAL`, plus `LOOKING` / `AWAY` head-pose attention displayed as `EXPR: ... | ATTN: ...`.
+- **Built-In + Custom Gesture Engine (`vision/gestures`):** Two-hand built-ins (`HEART`, `CROSS` checked first) + single-hand (`THUMBS_UP`, `THUMBS_DOWN`, `OK`, `PEACE`, `OPEN_PALM`, `FIST`, `POINTING`), wrist-relative palm-scaled L2-normalized `CustomGestureRepository` (`deskbot_custom_gestures.json`), 300ms stability debouncer, and 1.5s steady `UnknownGestureHeld` detector (8s cooldown) wired to `VoiceGesturePromptBridge` and HUD `"UNKNOWN GESTURE — TAP TO TEACH"` prompt.
+- **HUD & Settings:** Face bounding-box name header, active `GESTURE:` badge, quick HUD `ENROLL` button + progress banner, and Settings management for enrolled face profiles and custom gestures (rename/delete).
+
+### Phase 4 — Gemini Live Voice Loop & Voice-Guided Gesture Learning *(Completed)*
+- **Gemini Live WebSocket Client (`voice/live`):** Bidirectional OkHttp WebSocket client connecting to `v1beta.GenerativeService.BidiGenerateContent` with `models/gemini-live-1` (or `models/gemini-4-live`), `AUDIO` output modality, configurable prebuilt voice (`Kore`, `Puck`, `Charon`, `Fenrir`, `Aoede`), `inputAudioTranscription`, `outputAudioTranscription`, and clean state transitions (`OFFLINE`, `CONNECTING`, `LISTENING`, `SPEAKING`, `ERROR`).
+- **Full-Duplex Echo-Canceling Audio (`voice/audio`):** 16 kHz mono 16-bit PCM capture (`VOICE_COMMUNICATION`) with hardware `AcousticEchoCanceler` + `NoiseSuppressor` and `AudioManager.MODE_IN_COMMUNICATION`, paired with 24 kHz mono PCM `AudioTrack` playback supporting instant barge-in queue flush on `serverContent.interrupted`.
+- **Vision-to-Voice Bridge & Tool Calling (`voice/bridge`):** Live 0.5 FPS low-data 512px JPEG streaming + immediate snapshot on `UnknownGestureHeld` triggers a verbal question loop ("what gesture are you doing?") and executes `save_custom_gesture`, `get_live_vision_state`, `list_known_gestures`, and `set_camera_preview_visible` via `toolCall`/`toolResponse`.
+- **HUD & Settings:** Floating `LIVE VOICE` & `MIC` mute controls, audio-level pulse pill, auto-fading live transcripts, inline missing-API-key Settings banner, and full Settings selectors/toggles.
+
+### Phase 4.5 — Social Companion Intelligence, Low-Latency Voice & Host Phone Control Foundation *(Completed)*
+- **Low-Latency Gemini Live Audio & VAD (`voice/audio`, `voice/live`):** Reduced PCM mic capture chunks to `960B` (30ms), enabled `AudioTrack.PERFORMANCE_MODE_LOW_LATENCY`, configured `v1beta`-safe `realtimeInputConfig.automaticActivityDetection` (`START_SENSITIVITY_HIGH` / `END_SENSITIVITY_HIGH`, `prefixPaddingMs: 150`, `silenceDurationMs: 550`), enabled `contextWindowCompression.slidingWindow`, and added live `VOICE LAT` telemetry.
+- **FACS 7-State Emotion Classifier (`vision/behavior`):** Left/right ARKit blendshape pair averaging (mirror-safe `HAPPY`, `ANGRY`, `SAD`, `SURPRISED`, `FOCUSED`, `DROWSY`, `NEUTRAL`) with separate `instantEmotion` and 1.8s anti-flicker `sustainedEmotion`.
+- **Social Companion Engine (`social`):** `PRESENT -> BRIEF_ABSENCE (0..4.5s) -> ABSENT_CALLED -> AWAY_QUIET -> RETURN_EVENT / SUDDEN_APPEARANCE` (weighted `CompanionMood`), empathetic emotion check-ins (`ANGRY`/`SAD`/`HAPPY` with validation-first prompt rules & 3-min per-emotion cooldown), unprompted check-ins with 15s ignore back-off, global 75s / presence 20s cooldowns, and `OFF`/`CHILL`/`FRIEND`/`LIVELY` proactivity modes.
+- **Host-Only Local Phone Control (`devicecontrol`):** Registered 8 local Gemini Live function tools (`get_phone_status`, `control_volume`, `control_media`, `toggle_flashlight`, `set_screen_brightness`, `open_installed_app`, `set_timer_or_alarm`, `phone_navigate` via opt-in `DeskBotAccessibilityService`) with 2.5s transparent lime-green action toasts.
 
 ### Phase 5 — Custom Pixel-Art Animated Assistant Face
 - Implement `avatar` with a crisp, frame-synchronized pixel-art face renderer on Compose `Canvas`.

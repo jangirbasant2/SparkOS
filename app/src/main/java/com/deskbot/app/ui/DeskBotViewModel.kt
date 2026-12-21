@@ -14,18 +14,38 @@ import com.deskbot.app.avatar.AvatarController
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.ApiKeyVerifier
 import com.deskbot.app.core.config.AppSettings
+import com.deskbot.app.core.config.AssistantVoice
 import com.deskbot.app.core.config.CameraLens
+import com.deskbot.app.core.config.LiveVoiceModel
 import com.deskbot.app.core.config.PermissionStatus
 import com.deskbot.app.core.config.SettingsRepository
+import com.deskbot.app.core.config.SocialProactivityMode
+import com.deskbot.app.devicecontrol.HostPhoneControlGateway
+import com.deskbot.app.devicecontrol.PhoneActionToast
 import com.deskbot.app.hardware.PanTiltCommand
 import com.deskbot.app.hardware.RobotActuatorController
+import com.deskbot.app.social.SocialCompanionEngine
+import com.deskbot.app.social.SocialStateSnapshot
 import com.deskbot.app.vision.VisionPipeline
 import com.deskbot.app.vision.VisionPipelineState
 import com.deskbot.app.vision.VisionResult
+import com.deskbot.app.vision.gestures.CustomGesture
+import com.deskbot.app.vision.gestures.CustomGestureRepository
+import com.deskbot.app.vision.gestures.GestureEvent
+import com.deskbot.app.vision.gestures.GestureFeatureVector
+import com.deskbot.app.vision.recognition.FaceEnrollmentState
+import com.deskbot.app.vision.recognition.FaceProfile
+import com.deskbot.app.vision.recognition.FaceProfileRepository
+import com.deskbot.app.vision.recognition.FaceRecognitionTracker
+import com.deskbot.app.voice.VoiceAssistantEngine
+import com.deskbot.app.voice.VoiceGesturePromptBridge
+import com.deskbot.app.voice.VoiceLiveSnapshot
+import com.deskbot.app.voice.VoiceState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,21 +62,61 @@ data class DeskBotUiState(
     val pipelineState: VisionPipelineState = VisionPipelineState.Idle,
     val permissions: PermissionStatus = PermissionStatus(),
     val apiKeyDraft: String = "",
-    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.Idle
+    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.Idle,
+    val enrolledFaces: List<FaceProfile> = emptyList(),
+    val customGestures: List<CustomGesture> = emptyList(),
+    val enrollmentState: FaceEnrollmentState = FaceEnrollmentState(),
+    val unknownGesturePrompt: GestureEvent.UnknownGestureHeld? = null,
+    val voiceState: VoiceState = VoiceState.OFFLINE,
+    val voiceLive: VoiceLiveSnapshot = VoiceLiveSnapshot(),
+    val showVoiceMissingKeyBanner: Boolean = false,
+    val socialState: SocialStateSnapshot = SocialStateSnapshot(),
+    val phoneActionToast: PhoneActionToast? = null
+)
+
+private data class Phase3UiSlice(
+    val enrolledFaces: List<FaceProfile> = emptyList(),
+    val customGestures: List<CustomGesture> = emptyList(),
+    val enrollmentState: FaceEnrollmentState = FaceEnrollmentState(),
+    val unknownGesturePrompt: GestureEvent.UnknownGestureHeld? = null
+)
+
+private data class Phase4VoiceSlice(
+    val voiceState: VoiceState = VoiceState.OFFLINE,
+    val voiceLive: VoiceLiveSnapshot = VoiceLiveSnapshot(),
+    val showMissingKeyBanner: Boolean = false,
+    val socialState: SocialStateSnapshot = SocialStateSnapshot(),
+    val phoneActionToast: PhoneActionToast? = null
 )
 
 class DeskBotViewModel(
     private val settingsRepository: SettingsRepository,
     private val apiKeyVerifier: ApiKeyVerifier,
     private val visionPipeline: VisionPipeline,
+    private val voiceEngine: VoiceAssistantEngine,
+    private val socialCompanionEngine: SocialCompanionEngine,
+    private val phoneControlGateway: HostPhoneControlGateway,
+    val windowBrightnessOverride: StateFlow<Float?>,
     private val avatarController: AvatarController,
-    private val actuatorController: RobotActuatorController
+    private val actuatorController: RobotActuatorController,
+    private val faceProfileRepository: FaceProfileRepository,
+    private val faceRecognitionTracker: FaceRecognitionTracker,
+    private val customGestureRepository: CustomGestureRepository,
+    private val voiceGestureBridge: VoiceGesturePromptBridge
 ) : ViewModel() {
 
     private val _route = MutableStateFlow(DeskBotRoute.HUD)
     private val _permissions = MutableStateFlow(PermissionStatus())
     private val _apiKeyDraft = MutableStateFlow(settingsRepository.getGeminiApiKey())
     private val _apiKeyStatus = MutableStateFlow<ApiKeyStatus>(ApiKeyStatus.Idle)
+    private val _unknownGesturePrompt = MutableStateFlow<GestureEvent.UnknownGestureHeld?>(null)
+    private val _showVoiceMissingKeyBanner = MutableStateFlow(false)
+    private val _phoneActionToast = MutableStateFlow<PhoneActionToast?>(null)
+
+    private var unknownPromptDismissJob: Job? = null
+    private var enrollmentAckJob: Job? = null
+    private var phoneToastDismissJob: Job? = null
+    private var pendingVoiceStartAfterMicGrant = false
 
     private val coreFlow = combine(
         _route,
@@ -74,27 +134,69 @@ class DeskBotViewModel(
         )
     }
 
+    private val phase3Flow = combine(
+        faceProfileRepository.profiles,
+        customGestureRepository.gestures,
+        faceRecognitionTracker.enrollmentState,
+        _unknownGesturePrompt
+    ) { faces, gestures, enrollment, unknownPrompt ->
+        Phase3UiSlice(
+            enrolledFaces = faces,
+            customGestures = gestures,
+            enrollmentState = enrollment,
+            unknownGesturePrompt = unknownPrompt
+        )
+    }
+
+    private val phase4VoiceFlow = combine(
+        voiceEngine.state,
+        voiceEngine.liveSnapshot,
+        _showVoiceMissingKeyBanner,
+        socialCompanionEngine.state,
+        _phoneActionToast
+    ) { vState, vLive, missingKey, social, actionToast ->
+        Phase4VoiceSlice(
+            voiceState = vState,
+            voiceLive = vLive,
+            showMissingKeyBanner = missingKey,
+            socialState = social,
+            phoneActionToast = actionToast
+        )
+    }
+
     val uiState: StateFlow<DeskBotUiState> = combine(
         coreFlow,
         _apiKeyDraft,
-        _apiKeyStatus
-    ) { base, draft, keyStatus ->
+        _apiKeyStatus,
+        phase3Flow,
+        phase4VoiceFlow
+    ) { base, draft, keyStatus, phase3, voice ->
         base.copy(
             apiKeyDraft = draft,
-            apiKeyStatus = keyStatus
+            apiKeyStatus = keyStatus,
+            enrolledFaces = phase3.enrolledFaces,
+            customGestures = phase3.customGestures,
+            enrollmentState = phase3.enrollmentState,
+            unknownGesturePrompt = phase3.unknownGesturePrompt,
+            voiceState = voice.voiceState,
+            voiceLive = voice.voiceLive,
+            showVoiceMissingKeyBanner = voice.showMissingKeyBanner,
+            socialState = voice.socialState,
+            phoneActionToast = voice.phoneActionToast
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DeskBotUiState(
             settings = settingsRepository.settings.value,
-            apiKeyDraft = settingsRepository.getGeminiApiKey()
+            apiKeyDraft = settingsRepository.getGeminiApiKey(),
+            enrolledFaces = faceProfileRepository.profiles.value,
+            customGestures = customGestureRepository.gestures.value
         )
     )
 
     init {
-        // Forward Phase 1 normalized tracking error into the future-phase Avatar & Hardware stubs
-        // so downstream consumers stay continuously exercised without physical motors attached.
+        // Forward normalized tracking error into Avatar & Hardware stubs
         viewModelScope.launch {
             visionPipeline.results.collect { result ->
                 val telemetry = result.telemetry
@@ -108,6 +210,47 @@ class DeskBotViewModel(
                     )
                 } else {
                     avatarController.updateGazeTarget(0f, 0f)
+                }
+            }
+        }
+
+        // Observe UnknownGestureHeld prompts via the Phase 3 -> Phase 4 Voice bridge
+        viewModelScope.launch {
+            voiceGestureBridge.unknownGesturePrompts.collect { event ->
+                _unknownGesturePrompt.value = event
+                unknownPromptDismissJob?.cancel()
+                unknownPromptDismissJob = launch {
+                    delay(7_500L)
+                    if (_unknownGesturePrompt.value == event) {
+                        _unknownGesturePrompt.value = null
+                    }
+                }
+            }
+        }
+
+        // Auto-clear completed face enrollment banner after brief visual confirmation
+        viewModelScope.launch {
+            faceRecognitionTracker.enrollmentState.collect { enroll ->
+                enrollmentAckJob?.cancel()
+                if (!enroll.isActive && enroll.capturedSamples >= enroll.requiredSamples && enroll.targetName.isNotEmpty()) {
+                    enrollmentAckJob = launch {
+                        delay(2_200L)
+                        faceRecognitionTracker.cancelEnrollment()
+                    }
+                }
+            }
+        }
+
+        // Transparent 2.5s HUD feedback toast for local host-phone control actions
+        viewModelScope.launch {
+            phoneControlGateway.actionToasts.collect { toast ->
+                _phoneActionToast.value = toast
+                phoneToastDismissJob?.cancel()
+                phoneToastDismissJob = launch {
+                    delay(2_500L)
+                    if (_phoneActionToast.value == toast) {
+                        _phoneActionToast.value = null
+                    }
                 }
             }
         }
@@ -126,7 +269,21 @@ class DeskBotViewModel(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        _permissions.value = PermissionStatus(cameraGranted = cam, microphoneGranted = mic)
+        val controlPerms = phoneControlGateway.refreshPermissions()
+        _permissions.value = PermissionStatus(
+            cameraGranted = cam,
+            microphoneGranted = mic,
+            accessibilityEnabled = controlPerms.accessibilityEnabled,
+            writeSettingsGranted = controlPerms.writeSettingsGranted
+        )
+        voiceEngine.verifyAudioHardwareReadiness(mic)
+
+        if (mic && pendingVoiceStartAfterMicGrant) {
+            pendingVoiceStartAfterMicGrant = false
+            viewModelScope.launch {
+                voiceEngine.startSession()
+            }
+        }
     }
 
     fun bindVision(lifecycleOwner: LifecycleOwner) {
@@ -156,6 +313,136 @@ class DeskBotViewModel(
         settingsRepository.setShowMotorTelemetry(enabled)
     }
 
+    fun setShowFaceContours(enabled: Boolean) {
+        settingsRepository.setShowFaceContours(enabled)
+    }
+
+    fun setEnableHandTracking(enabled: Boolean) {
+        settingsRepository.setEnableHandTracking(enabled)
+        visionPipeline.setHandTrackingEnabled(enabled)
+    }
+
+    fun setGloveAssistedHandTracking(enabled: Boolean) {
+        settingsRepository.setGloveAssistedHandTracking(enabled)
+        visionPipeline.setGloveAssistedHandTracking(enabled)
+    }
+
+    fun onToggleLiveVoice(requestMicPermission: () -> Unit) {
+        val currentState = voiceEngine.state.value
+        if (currentState != VoiceState.OFFLINE && currentState != VoiceState.ERROR) {
+            pendingVoiceStartAfterMicGrant = false
+            viewModelScope.launch {
+                voiceEngine.stopSession()
+            }
+            return
+        }
+
+        _showVoiceMissingKeyBanner.value = false
+        voiceEngine.clearError()
+
+        if (!settingsRepository.settings.value.hasGeminiApiKey) {
+            _showVoiceMissingKeyBanner.value = true
+            return
+        }
+
+        if (!_permissions.value.microphoneGranted) {
+            pendingVoiceStartAfterMicGrant = true
+            requestMicPermission()
+            return
+        }
+
+        viewModelScope.launch {
+            voiceEngine.startSession()
+        }
+    }
+
+    fun toggleVoiceMute() {
+        voiceEngine.toggleMute()
+    }
+
+    fun dismissVoiceBanner() {
+        _showVoiceMissingKeyBanner.value = false
+        voiceEngine.clearError()
+    }
+
+    fun setLiveModel(model: LiveVoiceModel) {
+        settingsRepository.setLiveModel(model)
+    }
+
+    fun setAssistantVoice(voice: AssistantVoice) {
+        settingsRepository.setAssistantVoice(voice)
+    }
+
+    fun setStreamCameraToVoiceAi(enabled: Boolean) {
+        settingsRepository.setStreamCameraToVoiceAi(enabled)
+    }
+
+    fun setAskOutLoudOnUnknownGestures(enabled: Boolean) {
+        settingsRepository.setAskOutLoudOnUnknownGestures(enabled)
+    }
+
+    fun setAutoReactToKnownGestures(enabled: Boolean) {
+        settingsRepository.setAutoReactToKnownGestures(enabled)
+    }
+
+    fun setShowLiveVoiceCaptions(enabled: Boolean) {
+        settingsRepository.setShowLiveVoiceCaptions(enabled)
+    }
+
+    fun setCompanionProactivity(mode: SocialProactivityMode) {
+        settingsRepository.setCompanionProactivity(mode)
+    }
+
+    fun setReactToAbsenceAndSuddenAppearance(enabled: Boolean) {
+        settingsRepository.setReactToAbsenceAndSuddenAppearance(enabled)
+    }
+
+    fun setEmpatheticEmotionCheckIns(enabled: Boolean) {
+        settingsRepository.setEmpatheticEmotionCheckIns(enabled)
+    }
+
+    fun setEnableLocalPhoneControl(enabled: Boolean) {
+        settingsRepository.setEnableLocalPhoneControl(enabled)
+    }
+
+    fun startFaceEnrollment(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        faceRecognitionTracker.startEnrollment(trimmed)
+        _route.value = DeskBotRoute.HUD
+    }
+
+    fun cancelFaceEnrollment() {
+        enrollmentAckJob?.cancel()
+        faceRecognitionTracker.cancelEnrollment()
+    }
+
+    fun deleteFaceProfile(id: String) {
+        faceProfileRepository.deleteProfile(id)
+    }
+
+    fun saveCustomGesture(name: String, signature: GestureFeatureVector) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        customGestureRepository.saveGesture(trimmed, signature)
+        dismissUnknownGesturePrompt()
+    }
+
+    fun renameCustomGesture(id: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        customGestureRepository.renameGesture(id, trimmed)
+    }
+
+    fun deleteCustomGesture(id: String) {
+        customGestureRepository.deleteGesture(id)
+    }
+
+    fun dismissUnknownGesturePrompt() {
+        unknownPromptDismissJob?.cancel()
+        _unknownGesturePrompt.value = null
+    }
+
     fun onApiKeyDraftChanged(newDraft: String) {
         _apiKeyDraft.value = newDraft
         if (_apiKeyStatus.value !is ApiKeyStatus.Idle) {
@@ -165,6 +452,9 @@ class DeskBotViewModel(
 
     fun saveGeminiApiKey() {
         settingsRepository.setGeminiApiKey(_apiKeyDraft.value)
+        if (_apiKeyDraft.value.trim().isNotEmpty()) {
+            _showVoiceMissingKeyBanner.value = false
+        }
     }
 
     fun clearGeminiApiKey() {
@@ -176,6 +466,9 @@ class DeskBotViewModel(
     fun testGeminiApiKey() {
         val keyToTest = _apiKeyDraft.value.trim()
         settingsRepository.setGeminiApiKey(keyToTest)
+        if (keyToTest.isNotEmpty()) {
+            _showVoiceMissingKeyBanner.value = false
+        }
         _apiKeyStatus.value = ApiKeyStatus.Testing
         viewModelScope.launch {
             _apiKeyStatus.value = apiKeyVerifier.verify(keyToTest)
@@ -184,6 +477,7 @@ class DeskBotViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        voiceEngine.release()
         visionPipeline.release()
     }
 
@@ -194,8 +488,16 @@ class DeskBotViewModel(
                 settingsRepository = container.settingsRepository,
                 apiKeyVerifier = container.apiKeyVerifier,
                 visionPipeline = container.visionPipeline,
+                voiceEngine = container.voiceEngine,
+                socialCompanionEngine = container.socialCompanionEngine,
+                phoneControlGateway = container.localPhoneController,
+                windowBrightnessOverride = container.windowBrightnessOverride,
                 avatarController = container.avatarController,
-                actuatorController = container.actuatorController
+                actuatorController = container.actuatorController,
+                faceProfileRepository = container.faceProfileRepository,
+                faceRecognitionTracker = container.faceRecognitionTracker,
+                customGestureRepository = container.customGestureRepository,
+                voiceGestureBridge = container.voiceGesturePromptBridge
             ) as T
         }
     }

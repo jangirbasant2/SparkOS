@@ -1,22 +1,42 @@
 package com.deskbot.app.voice
 
+import com.deskbot.app.vision.gestures.GestureEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Lifecycle state for the Phase 3-4 Gemini Live bidirectional voice loop.
+ * Lifecycle state for the Phase 4 Gemini Live bidirectional voice assistant.
  */
-enum class VoiceState {
-    IDLE,
-    CONNECTING,
-    LISTENING,
-    SPEAKING,
-    UNAVAILABLE
+enum class VoiceState(val hudLabel: String) {
+    OFFLINE("OFF"),
+    CONNECTING("CONNECTING"),
+    LISTENING("LISTENING"),
+    SPEAKING("SPEAKING"),
+    ERROR("ERROR");
+
+    val isConnected: Boolean
+        get() = this == LISTENING || this == SPEAKING
 }
+
+/**
+ * Live audio/caption/mute snapshot exposed for the landscape HUD & Phase 5 avatar.
+ */
+data class VoiceLiveSnapshot(
+    val userCaption: String = "",
+    val assistantCaption: String = "",
+    val audioLevel: Float = 0f,
+    val voiceLatencyMs: Long = 0L,
+    val isMuted: Boolean = false,
+    val errorMessage: String? = null,
+    val isWaitingForGestureAnswer: Boolean = false,
+    val audioHardwareReady: Boolean = false,
+    val audioHardwareSummary: String = ""
+)
 
 /**
  * Events emitted by [VoiceAssistantEngine] for UI captions, avatar lip-sync, and gesture training.
@@ -29,47 +49,70 @@ sealed interface VoiceEvent {
 }
 
 /**
- * Contract for the Phase 3-4 voice companion subsystem (Gemini Live API audio streaming).
+ * Phase 3 -> Phase 4 bridge enabling the voice subsystem to subscribe directly to
+ * unrecognized hand poses (`UnknownGestureHeld`) so DeskBot can ask the user what a
+ * gesture means and save it.
+ */
+interface VoiceGesturePromptBridge {
+    val unknownGesturePrompts: SharedFlow<GestureEvent.UnknownGestureHeld>
+    fun publishUnknownGesture(event: GestureEvent.UnknownGestureHeld)
+}
+
+class SharedVoiceGesturePromptBridge : VoiceGesturePromptBridge {
+    private val _unknownGesturePrompts = MutableSharedFlow<GestureEvent.UnknownGestureHeld>(
+        extraBufferCapacity = 4
+    )
+    override val unknownGesturePrompts: SharedFlow<GestureEvent.UnknownGestureHeld> =
+        _unknownGesturePrompts.asSharedFlow()
+
+    override fun publishUnknownGesture(event: GestureEvent.UnknownGestureHeld) {
+        _unknownGesturePrompts.tryEmit(event)
+    }
+}
+
+/**
+ * Contract for the Phase 4 Gemini Live bidirectional voice companion subsystem.
  */
 interface VoiceAssistantEngine {
     val state: StateFlow<VoiceState>
+    val liveSnapshot: StateFlow<VoiceLiveSnapshot>
     val events: Flow<VoiceEvent>
 
-    suspend fun startListening()
-    suspend fun stopListening()
-    suspend fun askAboutUnrecognizedGesture(gestureSnapshotId: String)
-    suspend fun speak(prompt: String)
+    suspend fun startSession()
+    suspend fun stopSession()
+    fun setMuted(muted: Boolean)
+    fun toggleMute(): Boolean
+    fun verifyAudioHardwareReadiness(hasMicPermission: Boolean)
+    fun clearError()
     fun release()
 }
 
 /**
- * Phase 1 no-op stub allowing UI and vision gesture hooks to compile cleanly
- * before Gemini Live WebSocket audio streaming is implemented in Phase 3-4.
+ * Pure fallback stub kept cleanly for non-Android JVM unit tests when needed.
  */
-class GeminiLiveVoiceStub : VoiceAssistantEngine {
-    private val _state = MutableStateFlow(VoiceState.IDLE)
+class GeminiLiveVoiceStub(
+    val gesturePromptBridge: VoiceGesturePromptBridge = SharedVoiceGesturePromptBridge()
+) : VoiceAssistantEngine {
+    private val _state = MutableStateFlow(VoiceState.OFFLINE)
     override val state: StateFlow<VoiceState> = _state.asStateFlow()
+
+    private val _liveSnapshot = MutableStateFlow(VoiceLiveSnapshot())
+    override val liveSnapshot: StateFlow<VoiceLiveSnapshot> = _liveSnapshot.asStateFlow()
 
     private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 8)
     override val events: Flow<VoiceEvent> = _events.asSharedFlow()
 
-    override suspend fun startListening() {
-        // Phase 3-4: Open Gemini Live API audio stream using RECORD_AUDIO.
+    override suspend fun startSession() = Unit
+    override suspend fun stopSession() {
+        _state.value = VoiceState.OFFLINE
     }
 
-    override suspend fun stopListening() {
-        _state.value = VoiceState.IDLE
-    }
-
-    override suspend fun askAboutUnrecognizedGesture(gestureSnapshotId: String) {
-        // Phase 3-4: Prompt user verbally when an unknown hand pose is detected.
-    }
-
-    override suspend fun speak(prompt: String) {
-        // Phase 3-4: Stream PCM audio playback from Gemini Live API.
-    }
+    override fun setMuted(muted: Boolean) = Unit
+    override fun toggleMute(): Boolean = false
+    override fun verifyAudioHardwareReadiness(hasMicPermission: Boolean) = Unit
+    override fun clearError() = Unit
 
     override fun release() {
-        _state.value = VoiceState.IDLE
+        _state.value = VoiceState.OFFLINE
     }
 }

@@ -48,6 +48,15 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val windowBrightness by viewModel.windowBrightnessOverride.collectAsStateWithLifecycle()
+
+            LaunchedEffect(windowBrightness) {
+                if (windowBrightness != null) {
+                    val lp = window.attributes
+                    lp.screenBrightness = windowBrightness!!.coerceIn(0.05f, 1f)
+                    window.attributes = lp
+                }
+            }
 
             LaunchedEffect(Unit) {
                 if (!initialCameraRequested && !uiState.permissions.cameraGranted) {
@@ -68,7 +77,14 @@ class MainActivity : ComponentActivity() {
                         onUpdatePreviewSurface = viewModel::updatePreviewSurface,
                         onSwitchCamera = viewModel::toggleCameraLens,
                         onTogglePreview = viewModel::togglePreviewVisibility,
+                        onToggleLiveVoice = { viewModel.onToggleLiveVoice(::requestMicrophonePermission) },
+                        onToggleVoiceMute = viewModel::toggleVoiceMute,
+                        onDismissVoiceBanner = viewModel::dismissVoiceBanner,
                         onOpenSettings = { viewModel.navigateTo(DeskBotRoute.SETTINGS) },
+                        onStartFaceEnrollment = viewModel::startFaceEnrollment,
+                        onCancelFaceEnrollment = viewModel::cancelFaceEnrollment,
+                        onSaveCustomGesture = viewModel::saveCustomGesture,
+                        onDismissUnknownGesturePrompt = viewModel::dismissUnknownGesturePrompt,
                         onRequestCameraPermission = ::requestCameraPermission,
                         onOpenAppSettings = ::openAppSystemSettings
                     )
@@ -78,6 +94,25 @@ class MainActivity : ComponentActivity() {
                         onBack = { viewModel.navigateTo(DeskBotRoute.HUD) },
                         onToggleCameraOverlay = viewModel::setShowCameraOverlay,
                         onToggleMotorTelemetry = viewModel::setShowMotorTelemetry,
+                        onToggleFaceContours = viewModel::setShowFaceContours,
+                        onToggleHandTracking = viewModel::setEnableHandTracking,
+                        onToggleGloveAssist = viewModel::setGloveAssistedHandTracking,
+                        onSelectLiveModel = viewModel::setLiveModel,
+                        onSelectAssistantVoice = viewModel::setAssistantVoice,
+                        onToggleStreamCameraToVoice = viewModel::setStreamCameraToVoiceAi,
+                        onToggleAskUnknownGestures = viewModel::setAskOutLoudOnUnknownGestures,
+                        onToggleAutoReactKnownGestures = viewModel::setAutoReactToKnownGestures,
+                        onToggleLiveCaptions = viewModel::setShowLiveVoiceCaptions,
+                        onSelectCompanionProactivity = viewModel::setCompanionProactivity,
+                        onToggleReactAbsenceAppearance = viewModel::setReactToAbsenceAndSuddenAppearance,
+                        onToggleEmpatheticCheckIns = viewModel::setEmpatheticEmotionCheckIns,
+                        onToggleLocalPhoneControl = viewModel::setEnableLocalPhoneControl,
+                        onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                        onOpenWriteSettingsPermission = ::openWriteSettingsScreen,
+                        onStartFaceEnrollment = viewModel::startFaceEnrollment,
+                        onDeleteFaceProfile = viewModel::deleteFaceProfile,
+                        onRenameCustomGesture = viewModel::renameCustomGesture,
+                        onDeleteCustomGesture = viewModel::deleteCustomGesture,
                         onApiKeyDraftChanged = viewModel::onApiKeyDraftChanged,
                         onSaveApiKey = viewModel::saveGeminiApiKey,
                         onClearApiKey = viewModel::clearGeminiApiKey,
@@ -125,5 +160,21 @@ class MainActivity : ComponentActivity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
+    }
+
+    private fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    private fun openWriteSettingsScreen() {
+        val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { openAppSystemSettings() }
     }
 }

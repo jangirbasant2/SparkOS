@@ -3,23 +3,27 @@ package com.deskbot.app.vision
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.deskbot.app.vision.recognition.FaceDescriptorExtractor
+import com.deskbot.app.vision.recognition.FaceLandmark3D
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.hypot
 
 /**
- * Wraps MediaPipe [FaceLandmarker] in [RunningMode.VIDEO] using the bundled `face_landmarker.task`
- * model so the hybrid vision coordinator can run deterministic close-range detection and fall back
- * immediately to full-room pose tracking on the exact same frame when 0 faces are found.
+ * Wraps MediaPipe [FaceLandmarker] in [RunningMode.VIDEO] using the bundled 478-landmark
+ * `face_landmarker.task` model with blendshapes enabled. Accepts raw unrotated frames via
+ * [ImageProcessingOptions] to avoid 1280x720 CPU bitmap rotations.
  */
 class MediaPipeFaceTracker(
     private val context: Context,
-    private val outputBlendshapes: Boolean = false,
+    private val outputBlendshapes: Boolean = true,
     private val maxFaces: Int = 2
 ) : Closeable {
 
@@ -48,7 +52,7 @@ class MediaPipeFaceTracker(
             if (gpuAttempt != null) {
                 landmarker = gpuAttempt
                 activeDelegateLabel = "GPU"
-                Log.i(TAG, "MediaPipe FaceLandmarker initialized successfully (delegate=GPU)")
+                Log.i(TAG, "MediaPipe FaceLandmarker initialized (delegate=GPU, blendshapes=$outputBlendshapes)")
                 return true
             }
 
@@ -56,11 +60,11 @@ class MediaPipeFaceTracker(
             if (cpuAttempt != null) {
                 landmarker = cpuAttempt
                 activeDelegateLabel = "CPU"
-                Log.i(TAG, "MediaPipe FaceLandmarker initialized successfully (delegate=CPU)")
+                Log.i(TAG, "MediaPipe FaceLandmarker initialized (delegate=CPU, blendshapes=$outputBlendshapes)")
                 return true
             }
 
-            Log.e(TAG, "MediaPipe FaceLandmarker failed on both GPU and CPU: $lastInitError")
+            Log.e(TAG, "MediaPipe FaceLandmarker failed on GPU and CPU: $lastInitError")
             return false
         }
     }
@@ -90,37 +94,43 @@ class MediaPipeFaceTracker(
         }
     }
 
-    /**
-     * Runs synchronous VIDEO-mode face landmark inference on a pre-rotated, preview-aligned [MPImage].
-     */
-    fun detect(mpImage: MPImage): List<FaceDetectionData> {
+    fun detect(
+        mpImage: MPImage,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ): List<FaceDetectionData> {
         if (isClosed.get()) return emptyList()
 
         synchronized(lock) {
             val currentLandmarker = landmarker ?: return emptyList()
             if (isClosed.get()) return emptyList()
 
+            val processingOptions = ImageProcessingOptions.builder()
+                .setRotationDegrees(rotationDegrees)
+                .build()
+
             val nowMs = SystemClock.uptimeMillis()
             val monotonicTs = maxOf(nowMs, lastSubmittedTimestampMs + 1L)
             lastSubmittedTimestampMs = monotonicTs
 
             val result: FaceLandmarkerResult = try {
-                currentLandmarker.detectForVideo(mpImage, monotonicTs)
+                currentLandmarker.detectForVideo(mpImage, processingOptions, monotonicTs)
             } catch (t: Throwable) {
                 Log.e(TAG, "FaceLandmarker detectForVideo failed (delegate=$activeDelegateLabel)", t)
                 if (activeDelegateLabel == "GPU" && !hasSucceededOnce && fallbackToCpu()) {
                     val cpuLandmarker = landmarker ?: return emptyList()
                     val retryTs = maxOf(SystemClock.uptimeMillis(), lastSubmittedTimestampMs + 1L)
                     lastSubmittedTimestampMs = retryTs
-                    runCatching { cpuLandmarker.detectForVideo(mpImage, retryTs) }.getOrNull()
-                        ?: return emptyList()
+                    runCatching {
+                        cpuLandmarker.detectForVideo(mpImage, processingOptions, retryTs)
+                    }.getOrNull() ?: return emptyList()
                 } else {
                     return emptyList()
                 }
             }
 
             hasSucceededOnce = true
-            return extractFaces(result)
+            return extractFaces(result, rotationDegrees, mirrorHorizontally)
         }
     }
 
@@ -138,7 +148,11 @@ class MediaPipeFaceTracker(
         return false
     }
 
-    private fun extractFaces(result: FaceLandmarkerResult): List<FaceDetectionData> {
+    private fun extractFaces(
+        result: FaceLandmarkerResult,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ): List<FaceDetectionData> {
         val rawFaces = result.faceLandmarks()
         if (rawFaces.isEmpty()) return emptyList()
         val blendshapesOpt = result.faceBlendshapes()
@@ -148,42 +162,55 @@ class MediaPipeFaceTracker(
             val landmarks = rawFaces[i]
             if (landmarks.isEmpty()) continue
 
-            // Preserve unclipped coordinates while computing bounding box so edge faces keep true center
-            val rawPoints = ArrayList<NormalizedPoint>(landmarks.size)
+            val uprightPoints = ArrayList<NormalizedPoint>(landmarks.size)
+            val upright3D = ArrayList<FaceLandmark3D>(landmarks.size)
             for (lm in landmarks) {
-                rawPoints.add(NormalizedPoint(lm.x(), lm.y()))
+                val pt = CoordinateMapper.rawToUprightPreview(
+                    rawX = lm.x(),
+                    rawY = lm.y(),
+                    rotationDegrees = rotationDegrees,
+                    mirrorHorizontally = mirrorHorizontally
+                )
+                uprightPoints.add(pt)
+                upright3D.add(FaceLandmark3D(pt.x, pt.y, lm.z()))
             }
 
-            val box = CoordinateMapper.computeFaceBoundingBox(rawPoints) ?: continue
+            val box = CoordinateMapper.computeFaceBoundingBox(uprightPoints) ?: continue
             val center = NormalizedPoint(
                 box.centerX.coerceIn(0f, 1f),
                 box.centerY.coerceIn(0f, 1f)
             )
 
-            val keyPoints = buildList {
-                for (idx in KEY_LANDMARK_INDICES) {
-                    if (idx < rawPoints.size) {
-                        add(
-                            NormalizedPoint(
-                                rawPoints[idx].x.coerceIn(0f, 1f),
-                                rawPoints[idx].y.coerceIn(0f, 1f)
-                            )
-                        )
-                    }
-                }
-            }
+            val ovalOutline = sampleLoop(uprightPoints, FACE_OVAL_INDICES)
+            val leftEyeOutline = sampleLoop(uprightPoints, LEFT_EYE_INDICES)
+            val rightEyeOutline = sampleLoop(uprightPoints, RIGHT_EYE_INDICES)
+            val outerLipOutline = sampleLoop(uprightPoints, OUTER_LIPS_INDICES)
+            val innerLipOutline = sampleLoop(uprightPoints, INNER_LIPS_INDICES)
 
-            val ovalOutline = buildList {
-                for (idx in FACE_OVAL_INDICES) {
-                    if (idx < rawPoints.size) {
-                        add(
-                            NormalizedPoint(
-                                rawPoints[idx].x.coerceIn(0f, 1f),
-                                rawPoints[idx].y.coerceIn(0f, 1f)
-                            )
-                        )
-                    }
-                }
+            val leftIris = uprightPoints.getOrNull(LEFT_IRIS_CENTER_INDEX)
+                ?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+                ?: midpoint(uprightPoints.getOrNull(33), uprightPoints.getOrNull(133))
+            val rightIris = uprightPoints.getOrNull(RIGHT_IRIS_CENTER_INDEX)
+                ?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+                ?: midpoint(uprightPoints.getOrNull(362), uprightPoints.getOrNull(263))
+            val noseTip = uprightPoints.getOrNull(NOSE_TIP_INDEX)
+                ?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+            val leftEyeOuter = uprightPoints.getOrNull(LEFT_EYE_OUTER_INDEX)
+                ?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+            val rightEyeOuter = uprightPoints.getOrNull(RIGHT_EYE_OUTER_INDEX)
+                ?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+            val noseBridge = uprightPoints.getOrNull(NOSE_BRIDGE_INDEX)
+                ?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+
+            val descriptorExtraction = FaceDescriptorExtractor.extract(upright3D)
+
+            val upperInnerLip = uprightPoints.getOrNull(UPPER_INNER_LIP_INDEX)
+            val lowerInnerLip = uprightPoints.getOrNull(LOWER_INNER_LIP_INDEX)
+            val innerLipRatio = if (upperInnerLip != null && lowerInnerLip != null && box.height > 0.02f) {
+                val lipGap = hypot(upperInnerLip.x - lowerInnerLip.x, upperInnerLip.y - lowerInnerLip.y)
+                ((lipGap / box.height) * 2.4f).coerceIn(0f, 1f)
+            } else {
+                0f
             }
 
             val blendshapeMap = if (outputBlendshapes && blendshapesOpt.isPresent && i < blendshapesOpt.get().size) {
@@ -197,14 +224,45 @@ class MediaPipeFaceTracker(
                     id = i,
                     boundingBox = box,
                     center = center,
-                    keyPoints = keyPoints,
+                    keyPoints = listOfNotNull(noseTip, leftIris, rightIris),
                     ovalOutline = ovalOutline,
+                    leftEyeOutline = leftEyeOutline,
+                    rightEyeOutline = rightEyeOutline,
+                    leftIrisCenter = leftIris,
+                    rightIrisCenter = rightIris,
+                    outerLipOutline = outerLipOutline,
+                    innerLipOutline = innerLipOutline,
+                    noseTip = noseTip,
+                    leftEyeOuter = leftEyeOuter,
+                    rightEyeOuter = rightEyeOuter,
+                    noseBridge = noseBridge,
+                    descriptorExtraction = descriptorExtraction,
                     blendshapes = blendshapeMap,
+                    innerLipRatio = innerLipRatio,
                     isPoseFallback = false
                 )
             )
         }
         return builtFaces
+    }
+
+    private fun sampleLoop(points: List<NormalizedPoint>, indices: IntArray): List<NormalizedPoint> {
+        return buildList(indices.size) {
+            for (idx in indices) {
+                if (idx < points.size) {
+                    val p = points[idx]
+                    add(NormalizedPoint(p.x.coerceIn(0f, 1f), p.y.coerceIn(0f, 1f)))
+                }
+            }
+        }
+    }
+
+    private fun midpoint(a: NormalizedPoint?, b: NormalizedPoint?): NormalizedPoint? {
+        if (a == null || b == null) return null
+        return NormalizedPoint(
+            ((a.x + b.x) * 0.5f).coerceIn(0f, 1f),
+            ((a.y + b.y) * 0.5f).coerceIn(0f, 1f)
+        )
     }
 
     override fun close() {
@@ -229,11 +287,29 @@ class MediaPipeFaceTracker(
         const val MODEL_ASSET_PATH = "face_landmarker.task"
         const val CONFIDENCE_THRESHOLD = 0.35f
 
-        private val KEY_LANDMARK_INDICES = intArrayOf(
-            1,   // Nose tip
-            33,  // Eye corner
-            263, // Opposite eye corner
-            13   // Upper lip center
+        private const val NOSE_TIP_INDEX = 1
+        private const val NOSE_BRIDGE_INDEX = 6
+        private const val LEFT_EYE_OUTER_INDEX = 33
+        private const val RIGHT_EYE_OUTER_INDEX = 263
+        private const val UPPER_INNER_LIP_INDEX = 13
+        private const val LOWER_INNER_LIP_INDEX = 14
+        private const val LEFT_IRIS_CENTER_INDEX = 468
+        private const val RIGHT_IRIS_CENTER_INDEX = 473
+
+        private val LEFT_EYE_INDICES = intArrayOf(
+            33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246
+        )
+
+        private val RIGHT_EYE_INDICES = intArrayOf(
+            362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398
+        )
+
+        private val OUTER_LIPS_INDICES = intArrayOf(
+            61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185
+        )
+
+        private val INNER_LIPS_INDICES = intArrayOf(
+            78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191
         )
 
         private val FACE_OVAL_INDICES = intArrayOf(

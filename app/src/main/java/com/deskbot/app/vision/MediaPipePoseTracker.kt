@@ -6,15 +6,22 @@ import android.util.Log
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class PoseOutput(
+    val fullRoomTargets: List<FaceDetectionData> = emptyList(),
+    val armFallbacks: List<HandDetectionData> = emptyList()
+)
+
 /**
- * Wraps MediaPipe [PoseLandmarker] in [RunningMode.VIDEO] using `pose_landmarker_lite.task`
- * for full-room, side-profile, and back-turned tracking beyond BlazeFace's ~2m range.
+ * Wraps MediaPipe [PoseLandmarker] Lite in [RunningMode.VIDEO] using GPU delegate with
+ * automatic CPU fallback. Produces both full-room head/torso targets and forearm-to-wrist
+ * fallbacks for gloved/partial-arm hand tracking.
  */
 class MediaPipePoseTracker(
     private val context: Context,
@@ -42,25 +49,23 @@ class MediaPipePoseTracker(
             hasSucceededOnce = false
             lastInitError = null
 
-            // Prefer CPU delegate for PoseLandmarker Lite so it does not contend with
-            // PreviewView + FaceLandmarker on Mali/mobile GPUs; fall back to GPU if needed.
-            val cpuAttempt = createLandmarker(Delegate.CPU)
-            if (cpuAttempt != null) {
-                landmarker = cpuAttempt
-                activeDelegateLabel = "CPU"
-                Log.i(TAG, "MediaPipe PoseLandmarker Lite initialized successfully (delegate=CPU)")
-                return true
-            }
-
             val gpuAttempt = createLandmarker(Delegate.GPU)
             if (gpuAttempt != null) {
                 landmarker = gpuAttempt
                 activeDelegateLabel = "GPU"
-                Log.i(TAG, "MediaPipe PoseLandmarker Lite initialized successfully (delegate=GPU)")
+                Log.i(TAG, "MediaPipe PoseLandmarker Lite initialized (delegate=GPU)")
                 return true
             }
 
-            Log.e(TAG, "MediaPipe PoseLandmarker Lite failed on both CPU and GPU: $lastInitError")
+            val cpuAttempt = createLandmarker(Delegate.CPU)
+            if (cpuAttempt != null) {
+                landmarker = cpuAttempt
+                activeDelegateLabel = "CPU"
+                Log.i(TAG, "MediaPipe PoseLandmarker Lite initialized (delegate=CPU)")
+                return true
+            }
+
+            Log.e(TAG, "MediaPipe PoseLandmarker Lite failed on GPU and CPU: $lastInitError")
             return false
         }
     }
@@ -89,34 +94,43 @@ class MediaPipePoseTracker(
         }
     }
 
-    fun detect(mpImage: MPImage): List<FaceDetectionData> {
-        if (isClosed.get()) return emptyList()
+    fun detect(
+        mpImage: MPImage,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ): PoseOutput {
+        if (isClosed.get()) return PoseOutput()
 
         synchronized(lock) {
-            val currentLandmarker = landmarker ?: return emptyList()
-            if (isClosed.get()) return emptyList()
+            val currentLandmarker = landmarker ?: return PoseOutput()
+            if (isClosed.get()) return PoseOutput()
+
+            val processingOptions = ImageProcessingOptions.builder()
+                .setRotationDegrees(rotationDegrees)
+                .build()
 
             val nowMs = SystemClock.uptimeMillis()
             val monotonicTs = maxOf(nowMs, lastSubmittedTimestampMs + 1L)
             lastSubmittedTimestampMs = monotonicTs
 
             val result: PoseLandmarkerResult = try {
-                currentLandmarker.detectForVideo(mpImage, monotonicTs)
+                currentLandmarker.detectForVideo(mpImage, processingOptions, monotonicTs)
             } catch (t: Throwable) {
                 Log.e(TAG, "PoseLandmarker detectForVideo failed (delegate=$activeDelegateLabel)", t)
                 if (activeDelegateLabel == "GPU" && !hasSucceededOnce && fallbackToCpu()) {
-                    val cpuLandmarker = landmarker ?: return emptyList()
+                    val cpuLandmarker = landmarker ?: return PoseOutput()
                     val retryTs = maxOf(SystemClock.uptimeMillis(), lastSubmittedTimestampMs + 1L)
                     lastSubmittedTimestampMs = retryTs
-                    runCatching { cpuLandmarker.detectForVideo(mpImage, retryTs) }.getOrNull()
-                        ?: return emptyList()
+                    runCatching {
+                        cpuLandmarker.detectForVideo(mpImage, processingOptions, retryTs)
+                    }.getOrNull() ?: return PoseOutput()
                 } else {
-                    return emptyList()
+                    return PoseOutput()
                 }
             }
 
             hasSucceededOnce = true
-            return extractPoseTargets(result)
+            return extractPoseOutput(result, rotationDegrees, mirrorHorizontally)
         }
     }
 
@@ -134,26 +148,43 @@ class MediaPipePoseTracker(
         return false
     }
 
-    private fun extractPoseTargets(result: PoseLandmarkerResult): List<FaceDetectionData> {
+    private fun extractPoseOutput(
+        result: PoseLandmarkerResult,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean
+    ): PoseOutput {
         val rawPoses = result.landmarks()
-        if (rawPoses.isEmpty()) return emptyList()
+        if (rawPoses.isEmpty()) return PoseOutput()
 
         val targets = ArrayList<FaceDetectionData>(rawPoses.size)
+        var primaryArmFallbacks: List<HandDetectionData> = emptyList()
+
         for (i in rawPoses.indices) {
             val poseLandmarks = rawPoses[i]
             val mapped = poseLandmarks.map { lm ->
+                val upright = CoordinateMapper.rawToUprightPreview(
+                    rawX = lm.x(),
+                    rawY = lm.y(),
+                    rotationDegrees = rotationDegrees,
+                    mirrorHorizontally = mirrorHorizontally
+                )
                 PoseLandmarkInput(
-                    x = lm.x(),
-                    y = lm.y(),
+                    x = upright.x,
+                    y = upright.y,
                     visibility = lm.visibility().orElse(1f)
                 )
             }
-            val target = CoordinateMapper.computePoseTarget(mapped, id = i)
-            if (target != null) {
-                targets.add(target)
+            CoordinateMapper.computePoseTarget(mapped, id = i)?.let(targets::add)
+
+            if (i == 0) {
+                // Input frame was unmirrored before MediaPipe, so anatomical sides stay unflipped
+                primaryArmFallbacks = CoordinateMapper.extractPoseArmFallbacks(
+                    landmarks = mapped,
+                    poseInputIsMirrored = false
+                )
             }
         }
-        return targets
+        return PoseOutput(fullRoomTargets = targets, armFallbacks = primaryArmFallbacks)
     }
 
     override fun close() {
