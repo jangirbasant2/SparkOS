@@ -45,15 +45,31 @@ com.deskbot.app
 
 ---
 
-## Build & Install
+## One-Click Release Build & Install
+
+### Option A — Download directly from GitHub Releases
+1. Open the **Releases** page on GitHub (`https://github.com/jangirbasant2/SparkOS/releases`).
+2. Tap **`DeskBot-Phase1-Release.apk`** on your Android phone to download and install.
+
+### Option B — One-Click Windows Release Builder
+Double-click **`build-release.bat`** (or run `./build-release.bat -NoPause` in terminal). It automatically:
+1. Locates your local JDK and Android SDK (`local.properties`).
+2. Generates a gitignored local signing keystore (`release-keystore.jks` + `keystore.properties`) if one does not exist yet.
+3. Runs `./gradlew testDebugUnitTest assembleRelease` (R8 minified & resource-shrunk).
+4. Verifies the APK signature with `apksigner` and copies the install-ready APK to `dist/DeskBot-Phase1-Release.apk`.
+5. Installs onto an authorized USB-connected device via `adb install -r` if detected.
+
+---
+
+## Manual CLI Build & Install
 
 ```bash
-# Build debug APK
-./gradlew assembleDebug
+# Build signed release APK (or debug APK with assembleDebug)
+./gradlew assembleRelease
 
 # Run JVM unit tests
 ./gradlew testDebugUnitTest
 
 # Install on USB-connected Android device
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r dist/DeskBot-Phase1-Release.apk
 ```
