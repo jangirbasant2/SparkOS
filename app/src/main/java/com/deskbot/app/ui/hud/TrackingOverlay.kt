@@ -20,7 +20,8 @@ import kotlin.math.min
 
 /**
  * Full-screen Compose Canvas HUD overlay drawing the lime-green (#B8FF00) robotics
- * bounding box, center crosshair reticle, error tether vector, and subtle facial landmarks.
+ * bounding box, center crosshair reticle, error tether vector, and subtle landmarks
+ * for both close-range `MODE: FACE` and full-room `MODE: FULL-ROOM` tracking.
  */
 @Composable
 fun TrackingOverlay(
@@ -38,13 +39,16 @@ fun TrackingOverlay(
         val frameH = visionResult.frameHeight
         if (frameW <= 0 || frameH <= 0) return@Canvas
 
-        visionResult.faces.forEachIndexed { index, face ->
-            val isPrimary = index == 0
-            drawFaceHudTarget(
-                face = face,
-                isPrimary = isPrimary,
+        val isHold = visionResult.telemetry.isHoldActive
+        visionResult.faces.forEachIndexed { index, target ->
+            drawHudTarget(
+                target = target,
+                isPrimary = index == 0,
+                isHoldActive = isHold,
                 frameW = frameW,
                 frameH = frameH,
+                previewW = visionResult.previewWidth,
+                previewH = visionResult.previewHeight,
                 viewW = viewW,
                 viewH = viewH,
                 frameCenter = center
@@ -68,7 +72,6 @@ private fun DrawScope.drawCenterReticle(
         center = center,
         style = Stroke(width = 1.2.dp.toPx())
     )
-    // Horizontal ticks
     drawLine(
         color = reticleColor,
         start = Offset(center.x - reticleRadius - tick, center.y),
@@ -81,7 +84,6 @@ private fun DrawScope.drawCenterReticle(
         end = Offset(center.x + reticleRadius + tick, center.y),
         strokeWidth = 1.2.dp.toPx()
     )
-    // Vertical ticks
     drawLine(
         color = reticleColor,
         start = Offset(center.x, center.y - reticleRadius - tick),
@@ -96,46 +98,63 @@ private fun DrawScope.drawCenterReticle(
     )
 }
 
-private fun DrawScope.drawFaceHudTarget(
-    face: FaceDetectionData,
+private fun DrawScope.drawHudTarget(
+    target: FaceDetectionData,
     isPrimary: Boolean,
+    isHoldActive: Boolean,
     frameW: Int,
     frameH: Int,
+    previewW: Int,
+    previewH: Int,
     viewW: Float,
     viewH: Float,
     frameCenter: Offset
 ) {
     val rect = CoordinateMapper.mapNormalizedRectToView(
-        rect = face.boundingBox,
+        rect = target.boundingBox,
         frameWidth = frameW,
         frameHeight = frameH,
         viewWidth = viewW,
         viewHeight = viewH,
-        fillCenter = true
+        fillCenter = true,
+        previewWidth = previewW,
+        previewHeight = previewH
     )
-    val faceCenter = CoordinateMapper.mapNormalizedPointToView(
-        point = face.center,
+    val targetCenter = CoordinateMapper.mapNormalizedPointToView(
+        point = target.center,
         frameWidth = frameW,
         frameHeight = frameH,
         viewWidth = viewW,
         viewHeight = viewH,
-        fillCenter = true
+        fillCenter = true,
+        previewWidth = previewW,
+        previewHeight = previewH
     )
 
-    val primaryColor = if (isPrimary) DeskBotColors.LimeTrack else DeskBotColors.LimeTrack.copy(alpha = 0.45f)
+    val baseAlpha = when {
+        !isPrimary -> 0.45f
+        isHoldActive -> 0.72f
+        else -> 1f
+    }
+    val primaryColor = DeskBotColors.LimeTrack.copy(alpha = baseAlpha)
     val boxStroke = if (isPrimary) 1.5.dp.toPx() else 1.dp.toPx()
     val bracketStroke = if (isPrimary) 3.2.dp.toPx() else 2.dp.toPx()
+    val dashEffect = if (isHoldActive || target.isPoseFallback) {
+        PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+    } else {
+        null
+    }
 
-    // Subtle full bounding frame
+    // Subtle bounding box frame
     drawRect(
-        color = primaryColor.copy(alpha = if (isPrimary) 0.28f else 0.16f),
+        color = primaryColor.copy(alpha = if (isPrimary) 0.30f else 0.16f),
         topLeft = Offset(rect.left, rect.top),
         size = androidx.compose.ui.geometry.Size(rect.width, rect.height),
-        style = Stroke(width = boxStroke)
+        style = Stroke(width = boxStroke, pathEffect = dashEffect)
     )
 
     // Robotics corner brackets
-    val cornerLen = min(rect.width, rect.height).coerceAtLeast(24f) * 0.22f
+    val cornerLen = min(rect.width, rect.height).coerceAtLeast(24f) * 0.24f
     drawCornerBrackets(
         left = rect.left,
         top = rect.top,
@@ -148,17 +167,19 @@ private fun DrawScope.drawFaceHudTarget(
 
     if (!isPrimary) return
 
-    // Face oval subtle telemetry mesh
-    if (face.ovalOutline.size > 2) {
+    // Face oval telemetry mesh in close-range FACE mode
+    if (!target.isPoseFallback && target.ovalOutline.size > 2) {
         val ovalPath = Path()
-        face.ovalOutline.forEachIndexed { idx, pt ->
+        target.ovalOutline.forEachIndexed { idx, pt ->
             val mapped = CoordinateMapper.mapNormalizedPointToView(
                 point = pt,
                 frameWidth = frameW,
                 frameHeight = frameH,
                 viewWidth = viewW,
                 viewHeight = viewH,
-                fillCenter = true
+                fillCenter = true,
+                previewWidth = previewW,
+                previewHeight = previewH
             )
             if (idx == 0) ovalPath.moveTo(mapped.x, mapped.y) else ovalPath.lineTo(mapped.x, mapped.y)
         }
@@ -170,44 +191,46 @@ private fun DrawScope.drawFaceHudTarget(
         )
     }
 
-    // Key landmark pips (nose tip, eyes, upper lip)
-    for (pt in face.keyPoints) {
+    // Key landmark pips (eyes/nose in FACE mode, head/shoulders in FULL-ROOM mode)
+    for (pt in target.keyPoints) {
         val mapped = CoordinateMapper.mapNormalizedPointToView(
             point = pt,
             frameWidth = frameW,
             frameHeight = frameH,
             viewWidth = viewW,
             viewHeight = viewH,
-            fillCenter = true
+            fillCenter = true,
+            previewWidth = previewW,
+            previewHeight = previewH
         )
         drawCircle(
-            color = Color.White.copy(alpha = 0.85f),
-            radius = 2.6.dp.toPx(),
+            color = if (target.isPoseFallback) DeskBotColors.LimeTrack.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.85f),
+            radius = 2.8.dp.toPx(),
             center = Offset(mapped.x, mapped.y)
         )
     }
 
-    val targetOffset = Offset(faceCenter.x, faceCenter.y)
+    val targetOffset = Offset(targetCenter.x, targetCenter.y)
 
-    // Pan/tilt offset tether line connecting frame center to face center
+    // Pan/tilt offset tether line connecting frame center to tracked target center
     drawLine(
-        color = DeskBotColors.LimeTrack.copy(alpha = 0.72f),
+        color = DeskBotColors.LimeTrack.copy(alpha = 0.72f * baseAlpha),
         start = frameCenter,
         end = targetOffset,
         strokeWidth = 1.5.dp.toPx(),
         pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
     )
 
-    // Face center dot + crisp crosshair
+    // Target center dot + crisp crosshair
     val crossArm = 10.dp.toPx()
     drawLine(
-        color = DeskBotColors.LimeTrack,
+        color = primaryColor,
         start = Offset(targetOffset.x - crossArm, targetOffset.y),
         end = Offset(targetOffset.x + crossArm, targetOffset.y),
         strokeWidth = 1.8.dp.toPx()
     )
     drawLine(
-        color = DeskBotColors.LimeTrack,
+        color = primaryColor,
         start = Offset(targetOffset.x, targetOffset.y - crossArm),
         end = Offset(targetOffset.x, targetOffset.y + crossArm),
         strokeWidth = 1.8.dp.toPx()
@@ -218,7 +241,7 @@ private fun DrawScope.drawFaceHudTarget(
         center = targetOffset
     )
     drawCircle(
-        color = DeskBotColors.LimeTrack,
+        color = primaryColor,
         radius = 4.dp.toPx(),
         center = targetOffset
     )
@@ -234,16 +257,15 @@ private fun DrawScope.drawCornerBrackets(
     strokeWidth: Float
 ) {
     val cap = StrokeCap.Square
-    // Top-left
     drawLine(color, Offset(left, top), Offset(left + cornerLen, top), strokeWidth, cap)
     drawLine(color, Offset(left, top), Offset(left, top + cornerLen), strokeWidth, cap)
-    // Top-right
+
     drawLine(color, Offset(right - cornerLen, top), Offset(right, top), strokeWidth, cap)
     drawLine(color, Offset(right, top), Offset(right, top + cornerLen), strokeWidth, cap)
-    // Bottom-left
+
     drawLine(color, Offset(left, bottom - cornerLen), Offset(left, bottom), strokeWidth, cap)
     drawLine(color, Offset(left, bottom), Offset(left + cornerLen, bottom), strokeWidth, cap)
-    // Bottom-right
+
     drawLine(color, Offset(right - cornerLen, bottom), Offset(right, bottom), strokeWidth, cap)
     drawLine(color, Offset(right, bottom - cornerLen), Offset(right, bottom), strokeWidth, cap)
 }

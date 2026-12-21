@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -37,14 +39,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * CameraX + MediaPipe LIVE_STREAM vision pipeline.
+ * CameraX + Hybrid MediaPipe (FaceLandmarker + PoseLandmarker Lite) vision pipeline.
  *
- * Uses `ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST` with `OUTPUT_IMAGE_FORMAT_RGBA_8888`,
- * transforms each frame to upright + preview-mirrored orientation based on live display
- * rotation (including 180-degree `sensorLandscape` flips), and feeds MediaPipe asynchronously.
- *
- * Preview binding is decoupled from MediaPipe initialization so a MediaPipe error never
- * causes a silent black camera screen.
+ * Targets 16:9 1280x720 HD analysis with `STRATEGY_KEEP_ONLY_LATEST` and
+ * `OUTPUT_IMAGE_FORMAT_RGBA_8888`, transforms each frame into upright preview-aligned
+ * orientation, and drives [HybridVisionCoordinator] synchronously on the analysis thread.
  */
 class CameraXVisionPipeline(
     context: Context,
@@ -72,8 +71,12 @@ class CameraXVisionPipeline(
     private var boundLifecycleOwner: LifecycleOwner? = null
     private var boundPreviewView: PreviewView? = null
     private var observedPreviewView: PreviewView? = null
+
     private var faceTracker: MediaPipeFaceTracker? = null
+    private var poseTracker: MediaPipePoseTracker? = null
+    private var coordinator: HybridVisionCoordinator? = null
     private var handTracker: HandTrackerAnalyzer? = null
+
     private var blendshapesEnabled = false
     private var mediaPipeInitError: String? = null
     private val isReleased = AtomicBoolean(false)
@@ -82,11 +85,15 @@ class CameraXVisionPipeline(
     private var analysisWindowStartMs = 0L
     private var analysisFramesInWindow = 0
 
-    // 3-slot rotating bitmap ring on the single analysis thread so MediaPipe LIVE_STREAM
-    // never reads a buffer currently being overwritten by the next frame.
-    private val uprightBitmapPool = arrayOfNulls<Bitmap>(BITMAP_POOL_SIZE)
-    private var bitmapPoolIndex = 0
+    // Single reusable upright bitmap on DeskBot-VisionAnalysis (VIDEO mode is synchronous),
+    // plus a compact downscaled bitmap for PoseLandmarker Lite (internal tensor is 256x256).
+    private var uprightBitmap: Bitmap? = null
+    private var poseScaledBitmap: Bitmap? = null
     private val uprightCanvas = Canvas()
+    private val poseCanvas = Canvas()
+    private val posePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val poseSrcRect = Rect()
+    private val poseDstRect = Rect()
     private val transformMatrix = Matrix()
 
     private val previewStreamObserver = Observer<PreviewView.StreamState> { streamState ->
@@ -127,7 +134,7 @@ class CameraXVisionPipeline(
         }
 
         _pipelineState.value = VisionPipelineState.Initializing
-        ensureFaceTrackerInitialized()
+        ensureTrackersInitialized()
 
         val providerFuture = ProcessCameraProvider.getInstance(appContext)
         providerFuture.addListener(
@@ -150,6 +157,7 @@ class CameraXVisionPipeline(
     override fun switchCamera(): CameraLens {
         val next = _activeLens.value.toggled()
         _activeLens.value = next
+        coordinator?.reset()
         _results.value = VisionResult(isMirrored = next == CameraLens.FRONT)
         val owner = boundLifecycleOwner
         if (owner != null) {
@@ -175,8 +183,9 @@ class CameraXVisionPipeline(
         blendshapesEnabled = enabled
         faceTracker?.close()
         faceTracker = null
+        coordinator = null
         if (boundLifecycleOwner != null) {
-            ensureFaceTrackerInitialized()
+            ensureTrackersInitialized()
         }
     }
 
@@ -203,33 +212,45 @@ class CameraXVisionPipeline(
         }
     }
 
-    private fun ensureFaceTrackerInitialized() {
-        if (faceTracker != null) return
+    private fun ensureTrackersInitialized() {
+        if (coordinator != null) return
         mediaPipeInitError = null
-        val tracker = MediaPipeFaceTracker(
+
+        val face = faceTracker ?: MediaPipeFaceTracker(
             context = appContext,
             outputBlendshapes = blendshapesEnabled,
-            maxFaces = 2,
-            onResult = { visionResult ->
-                if (!isReleased.get()) {
-                    _results.value = visionResult
-                }
-            },
-            onError = { message ->
-                if (!isReleased.get()) {
-                    mediaPipeInitError = message
-                    _pipelineState.value = VisionPipelineState.Error(message)
-                }
+            maxFaces = 2
+        ).let { candidate ->
+            if (candidate.initialize()) {
+                candidate
+            } else {
+                mediaPipeInitError = candidate.lastInitError ?: "Failed to load face_landmarker.task"
+                candidate.close()
+                null
             }
-        )
-        if (!tracker.initialize()) {
-            val detail = tracker.lastInitError ?: "Failed to load MediaPipe face_landmarker.task"
-            mediaPipeInitError = detail
-            Log.e(TAG, "MediaPipe unavailable ($detail); camera preview will still bind")
-            tracker.close()
-            return
         }
-        faceTracker = tracker
+        faceTracker = face
+
+        val pose = poseTracker ?: MediaPipePoseTracker(
+            context = appContext,
+            maxPoses = 2
+        ).let { candidate ->
+            if (candidate.initialize()) {
+                candidate
+            } else {
+                val poseErr = candidate.lastInitError ?: "Failed to load pose_landmarker_lite.task"
+                mediaPipeInitError = listOfNotNull(mediaPipeInitError, poseErr).joinToString(" | ")
+                candidate.close()
+                null
+            }
+        }
+        poseTracker = pose
+
+        coordinator = HybridVisionCoordinator(faceTracker = face, poseTracker = pose)
+        Log.i(
+            TAG,
+            "HybridVisionCoordinator ready: face=${face?.activeDelegateLabel ?: "FAILED"}, pose=${pose?.activeDelegateLabel ?: "FAILED"}"
+        )
     }
 
     private fun bindCameraUseCases() {
@@ -260,7 +281,7 @@ class CameraXVisionPipeline(
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
             .setResolutionStrategy(
                 ResolutionStrategy(
-                    Size(640, 360),
+                    Size(TARGET_ANALYSIS_WIDTH, TARGET_ANALYSIS_HEIGHT),
                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                 )
             )
@@ -274,7 +295,7 @@ class CameraXVisionPipeline(
             .build()
             .also { useCase ->
                 useCase.setAnalyzer(analysisExecutor) { imageProxy ->
-                    analyzeFrame(imageProxy, faceTracker, lens == CameraLens.FRONT)
+                    analyzeFrame(imageProxy, lens == CameraLens.FRONT)
                 }
             }
 
@@ -299,17 +320,24 @@ class CameraXVisionPipeline(
             provider.bindToLifecycle(owner, cameraSelector, *useCases.toTypedArray())
             previewUseCase = preview
             imageAnalysisUseCase = analysis
+
+            val previewRes = preview?.resolutionInfo?.resolution
+            val analysisRes = analysis.resolutionInfo?.resolution
             Log.i(
                 TAG,
-                "CameraX bound: lens=${lens.displayLabel}, previewBound=${preview != null}, rotation=$currentRotation, mediaPipe=${faceTracker?.activeDelegateLabel ?: "UNAVAILABLE"}"
+                "CameraX bound: lens=${lens.displayLabel}, previewRes=${previewRes?.width}x${previewRes?.height}, analysisRes=${analysisRes?.width}x${analysisRes?.height}, rotation=$currentRotation, face=${faceTracker?.activeDelegateLabel ?: "OFF"}, pose=${poseTracker?.activeDelegateLabel ?: "OFF"}"
             )
+
             val initError = mediaPipeInitError
-            _pipelineState.value = if (initError != null) {
+            _pipelineState.value = if (initError != null && faceTracker == null && poseTracker == null) {
                 VisionPipelineState.Error("MediaPipe error: $initError")
             } else {
+                val delegateSummary = faceTracker?.activeDelegateLabel
+                    ?: poseTracker?.activeDelegateLabel
+                    ?: "NO-MP"
                 VisionPipelineState.Running(
                     activeLens = lens,
-                    delegateLabel = faceTracker?.activeDelegateLabel ?: "NO-MP"
+                    delegateLabel = delegateSummary
                 )
             }
         } catch (t: Throwable) {
@@ -320,36 +348,66 @@ class CameraXVisionPipeline(
 
     private fun analyzeFrame(
         imageProxy: ImageProxy,
-        tracker: MediaPipeFaceTracker?,
         mirrorHorizontally: Boolean
     ) {
+        var rawBitmap: Bitmap? = null
+        var upright: Bitmap? = null
         try {
             if (isReleased.get()) return
             logAnalysisFpsIfNeeded(imageProxy.width, imageProxy.height, imageProxy.imageInfo.rotationDegrees)
 
-            val activeTracker = tracker ?: return
+            val activeCoordinator = coordinator ?: return
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val rawBitmap = imageProxy.toBitmap()
-            val upright = toUprightPreviewBitmap(
+            rawBitmap = imageProxy.toBitmap()
+            upright = toUprightPreviewBitmap(
                 source = rawBitmap,
                 rotationDegrees = rotationDegrees,
                 mirrorHorizontally = mirrorHorizontally
             )
             if (rawBitmap !== upright) {
                 rawBitmap.recycle()
+                rawBitmap = null
+            }
+
+            val previewInfo = previewUseCase?.resolutionInfo
+            val previewRes = previewInfo?.resolution
+            val previewRot = previewInfo?.rotationDegrees ?: 0
+            val previewSwap = previewRot == 90 || previewRot == 270
+            val previewUprightW = if (previewRes != null) {
+                if (previewSwap) previewRes.height else previewRes.width
+            } else {
+                0
+            }
+            val previewUprightH = if (previewRes != null) {
+                if (previewSwap) previewRes.width else previewRes.height
+            } else {
+                0
             }
 
             val mpImage = BitmapImageBuilder(upright).build()
-            activeTracker.detectAsync(
-                mpImage = mpImage,
+            val result = activeCoordinator.processFrame(
+                faceMpImage = mpImage,
+                poseMpImageProvider = {
+                    val poseBmp = toDownscaledPoseBitmap(upright)
+                    BitmapImageBuilder(poseBmp).build()
+                },
                 frameWidth = upright.width,
                 frameHeight = upright.height,
+                previewWidth = previewUprightW,
+                previewHeight = previewUprightH,
                 isMirrored = mirrorHorizontally
             )
+            if (!isReleased.get()) {
+                _results.value = result
+            }
             handTracker?.analyzeHandsAsync(mpImage, System.currentTimeMillis())
         } catch (t: Throwable) {
             Log.e(TAG, "Frame analysis exception", t)
         } finally {
+            // If rawBitmap was returned directly without drawing into uprightBitmap, recycle it after sync inference
+            if (rawBitmap != null && !rawBitmap.isRecycled && rawBitmap !== uprightBitmap) {
+                rawBitmap.recycle()
+            }
             imageProxy.close()
         }
     }
@@ -369,7 +427,7 @@ class CameraXVisionPipeline(
                 TAG,
                 String.format(
                     Locale.US,
-                    "ImageAnalysis stream: %.1f FPS (raw=%dx%d, rot=%ddeg)",
+                    "ImageAnalysis stream: %.1f FPS (res=%dx%d, rot=%ddeg)",
                     fps,
                     width,
                     height,
@@ -401,15 +459,13 @@ class CameraXVisionPipeline(
             return source
         }
 
-        val slot = bitmapPoolIndex
-        bitmapPoolIndex = (bitmapPoolIndex + 1) % BITMAP_POOL_SIZE
-        val existing = uprightBitmapPool[slot]
+        val existing = uprightBitmap
         val target = if (existing != null && existing.width == targetW && existing.height == targetH && !existing.isRecycled) {
             existing
         } else {
             existing?.recycle()
             Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).also {
-                uprightBitmapPool[slot] = it
+                uprightBitmap = it
             }
         }
 
@@ -425,6 +481,37 @@ class CameraXVisionPipeline(
 
         uprightCanvas.setBitmap(target)
         uprightCanvas.drawBitmap(source, transformMatrix, null)
+        return target
+    }
+
+    /**
+     * Downscales the upright 1280x720 frame to ~480px wide for PoseLandmarker Lite
+     * (whose internal network input is 256x256), cutting memory copy & inference time
+     * while preserving exact normalized [0, 1] coordinates.
+     */
+    private fun toDownscaledPoseBitmap(upright: Bitmap): Bitmap {
+        val srcW = upright.width
+        val srcH = upright.height
+        if (srcW <= POSE_MAX_DIMENSION && srcH <= POSE_MAX_DIMENSION) {
+            return upright
+        }
+        val scale = POSE_MAX_DIMENSION.toFloat() / maxOf(srcW, srcH).toFloat()
+        val dstW = (srcW * scale).toInt().coerceAtLeast(1)
+        val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+
+        val existing = poseScaledBitmap
+        val target = if (existing != null && existing.width == dstW && existing.height == dstH && !existing.isRecycled) {
+            existing
+        } else {
+            existing?.recycle()
+            Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also {
+                poseScaledBitmap = it
+            }
+        }
+        poseSrcRect.set(0, 0, srcW, srcH)
+        poseDstRect.set(0, 0, dstW, dstH)
+        poseCanvas.setBitmap(target)
+        poseCanvas.drawBitmap(upright, poseSrcRect, poseDstRect, posePaint)
         return target
     }
 
@@ -453,13 +540,16 @@ class CameraXVisionPipeline(
         }
         faceTracker?.close()
         faceTracker = null
+        poseTracker?.close()
+        poseTracker = null
+        coordinator = null
         handTracker?.close()
         handTracker = null
         analysisExecutor.execute {
-            for (i in uprightBitmapPool.indices) {
-                uprightBitmapPool[i]?.recycle()
-                uprightBitmapPool[i] = null
-            }
+            uprightBitmap?.recycle()
+            uprightBitmap = null
+            poseScaledBitmap?.recycle()
+            poseScaledBitmap = null
         }
         analysisExecutor.shutdown()
     }
@@ -467,6 +557,8 @@ class CameraXVisionPipeline(
     companion object {
         private const val TAG = "DeskBotVision"
         private const val LOG_INTERVAL_MS = 2_000L
-        private const val BITMAP_POOL_SIZE = 3
+        private const val TARGET_ANALYSIS_WIDTH = 1280
+        private const val TARGET_ANALYSIS_HEIGHT = 720
+        private const val POSE_MAX_DIMENSION = 480
     }
 }

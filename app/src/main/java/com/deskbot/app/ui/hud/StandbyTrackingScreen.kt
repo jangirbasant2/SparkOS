@@ -152,9 +152,9 @@ fun StandbyTrackingScreen(
                 )
                 Text(
                     text = if (telemetry.hasActiveTarget) {
-                        "TRACKING ACTIVE · TARGET LOCK (${telemetry.faceCount})"
+                        "TRACKING ACTIVE · ${telemetry.trackingMode.hudLabel}"
                     } else {
-                        "TRACKING ACTIVE · STANDBY SCAN"
+                        "TRACKING ACTIVE · ${telemetry.trackingMode.hudLabel}"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = DeskBotColors.TextPrimary

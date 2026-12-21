@@ -52,6 +52,7 @@ import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.CameraLens
 import com.deskbot.app.ui.DeskBotUiState
 import com.deskbot.app.ui.theme.DeskBotColors
+import com.deskbot.app.vision.TrackingMode
 import com.deskbot.app.vision.TrackingTelemetry
 import com.deskbot.app.vision.VisionPipelineState
 import java.util.Locale
@@ -105,6 +106,7 @@ fun MainHudScreen(
         HudTopStatusBar(
             lens = uiState.settings.preferredCameraLens,
             pipelineState = uiState.pipelineState,
+            telemetry = uiState.visionResult.telemetry,
             hasApiKey = uiState.settings.hasGeminiApiKey,
             apiKeyStatus = uiState.apiKeyStatus,
             modifier = Modifier
@@ -184,6 +186,7 @@ private fun CameraPreviewHost(
 private fun HudTopStatusBar(
     lens: CameraLens,
     pipelineState: VisionPipelineState,
+    telemetry: TrackingTelemetry,
     hasApiKey: Boolean,
     apiKeyStatus: ApiKeyStatus,
     modifier: Modifier = Modifier
@@ -201,6 +204,11 @@ private fun HudTopStatusBar(
         is VisionPipelineState.Initializing -> DeskBotColors.AmberWarn
         is VisionPipelineState.Error, is VisionPipelineState.PermissionRequired -> DeskBotColors.CoralError
         is VisionPipelineState.Idle -> DeskBotColors.TextSecondary
+    }
+
+    val modeColor = when (telemetry.trackingMode) {
+        TrackingMode.FACE, TrackingMode.FULL_ROOM -> DeskBotColors.LimeTrack
+        TrackingMode.SEARCHING -> DeskBotColors.TextSecondary
     }
 
     Row(
@@ -229,7 +237,27 @@ private fun HudTopStatusBar(
             color = DeskBotColors.BorderSubtle
         )
         Text(
+            text = telemetry.trackingMode.hudLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = modeColor
+        )
+        Text(
+            text = "|",
+            style = MaterialTheme.typography.labelSmall,
+            color = DeskBotColors.BorderSubtle
+        )
+        Text(
             text = "${lens.displayLabel} · $delegateText",
+            style = MaterialTheme.typography.labelSmall,
+            color = DeskBotColors.TextPrimary
+        )
+        Text(
+            text = "|",
+            style = MaterialTheme.typography.labelSmall,
+            color = DeskBotColors.BorderSubtle
+        )
+        Text(
+            text = String.format(Locale.US, "%.1f FPS", telemetry.fps),
             style = MaterialTheme.typography.labelSmall,
             color = DeskBotColors.LimeTrack
         )
@@ -261,10 +289,16 @@ private fun MotorTelemetryPanel(
     telemetry: TrackingTelemetry,
     modifier: Modifier = Modifier
 ) {
+    val targetCount = if (telemetry.trackingMode == TrackingMode.FULL_ROOM) {
+        telemetry.poseCount
+    } else {
+        telemetry.faceCount
+    }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
-            .width(265.dp)
+            .width(285.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(DeskBotColors.HudScrim)
             .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(12.dp))
@@ -276,16 +310,16 @@ private fun MotorTelemetryPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (telemetry.hasActiveTarget) "TARGET LOCK" else "SCANNING",
+                text = if (telemetry.isHoldActive) "${telemetry.trackingMode.hudLabel} · HOLD" else telemetry.trackingMode.hudLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (telemetry.hasActiveTarget) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary
             )
             Text(
                 text = String.format(
                     Locale.US,
-                    "%.1f FPS · %d FACE · %dms",
+                    "%.1f FPS · %d TGT · %dms",
                     telemetry.fps,
-                    telemetry.faceCount,
+                    targetCount,
                     telemetry.inferenceLatencyMs
                 ),
                 style = MaterialTheme.typography.labelSmall,
@@ -301,7 +335,7 @@ private fun MotorTelemetryPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "FACE SCALE",
+                text = "SCALE",
                 style = MaterialTheme.typography.labelSmall,
                 color = DeskBotColors.TextSecondary
             )
@@ -396,7 +430,7 @@ private fun FloatingControlRail(
         )
         HudRailButton(
             icon = Icons.Filled.Cameraswitch,
-            label = activeLens.displayLabel.take(4),
+            label = activeLens.displayLabel,
             highlighted = false,
             enabled = cameraReady,
             onClick = onSwitchCamera
