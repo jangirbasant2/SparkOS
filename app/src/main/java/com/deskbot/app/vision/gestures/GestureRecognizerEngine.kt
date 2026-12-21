@@ -20,7 +20,8 @@ class GestureRecognizerEngine(
 ) {
     data class EvaluationOutput(
         val activeGesture: GestureMatch? = null,
-        val unknownEvent: GestureEvent.UnknownGestureHeld? = null
+        val unknownEvent: GestureEvent.UnknownGestureHeld? = null,
+        val isFingerGunPoseHeld: Boolean = false
     )
 
     private var candidateLabel: String? = null
@@ -42,7 +43,8 @@ class GestureRecognizerEngine(
             return EvaluationOutput()
         }
 
-        val rawMatch = classifyRaw(skeletonHands)
+        val isFingerGunAim = skeletonHands.any { FingerGunDetector.isFingerGunAimPose(it) }
+        val rawMatch = if (isFingerGunAim) null else classifyRaw(skeletonHands)
 
         // 300ms stability debouncer
         val matchLabel = rawMatch?.label
@@ -61,9 +63,9 @@ class GestureRecognizerEngine(
             }
         }
 
-        // Unknown gesture steady-hold detector (1.5s steady pose with 8s cooldown)
+        // Unknown gesture steady-hold detector (suppressed while aiming a finger gun)
         var emittedUnknown: GestureEvent.UnknownGestureHeld? = null
-        if (rawMatch == null) {
+        if (rawMatch == null && !isFingerGunAim) {
             val currentAnchors = extractMotionAnchors(skeletonHands)
             val isSteady = isPoseSteady(currentAnchors, lastAnchorPoints)
             lastAnchorPoints = currentAnchors
@@ -94,7 +96,8 @@ class GestureRecognizerEngine(
 
         return EvaluationOutput(
             activeGesture = debouncedMatch,
-            unknownEvent = emittedUnknown
+            unknownEvent = emittedUnknown,
+            isFingerGunPoseHeld = isFingerGunAim
         )
     }
 
@@ -228,8 +231,8 @@ class GestureRecognizerEngine(
             }
         }
 
-        // POINTING: only index extended
-        if (f.index && !f.middle && !f.ring && !f.pinky) {
+        // POINTING: only index extended (do not swallow FINGER_GUN_AIM where thumb hammer is raised)
+        if (f.index && !f.middle && !f.ring && !f.pinky && !FingerGunDetector.isFingerGunAimPose(hand)) {
             return GestureMatch(
                 label = BuiltInGesture.POINTING.displayLabel,
                 confidence = 0.90f,

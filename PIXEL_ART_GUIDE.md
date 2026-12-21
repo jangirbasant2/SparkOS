@@ -46,8 +46,12 @@ Place crisp nearest-neighbor `16 × 16` RGBA PNGs in `/data/data/com.deskbot.app
 
 | Face ID | Category | Priority | Eyes / Overlay | Exact Trigger |
 | :--- | :--- | :---: | :--- | :--- |
+| `SHOT_LEFT_EYE` | GESTURE | `P0` | Screen-left `X`/sparks, right eye looks left, zigzag mouth | LEFT-hand finger gun upward recoil / `"bang!"` (`4.2s` + `1.5s GRUMPY`) |
+| `SHOT_RIGHT_EYE` | GESTURE | `P0` | Screen-right `X`/sparks, left eye looks right, zigzag mouth | RIGHT-hand finger gun upward recoil / `"bang!"` (`4.2s` + `1.5s GRUMPY`) |
+| `SHOT_BOTH_EYES` | GESTURE | `P0` | Both `X X` + crackling sparks + zigzag mouth | Dual finger gun recoil within `250ms` (`4.2s` + `1.5s GRUMPY`) |
 | `GLITCH_ERROR` | SYSTEM | `P1` | Alternating `@ @` & glitch bars | Gemini Live WebSocket error / disconnect (`2.5s`) |
 | `CHARGING` | SYSTEM | `P1` | Bright eyes + `⚡` bolt | USB / Type-C power cable plugged in (`4.0s`) |
+| `NERVOUS_AIM` | GESTURE | `P2` | Wide eyes + animated forehead sweat-drop | Hold finger-gun aim pose `> 250ms` |
 | `SPEAKING` | VOICE | `P2` | Active face + 5 RMS mouth buckets | Assistant speaking 24 kHz TTS audio |
 | `GESTURE_HEART` | GESTURE | `P3` | Pixel heart eyes + blush | Two-hand `HEART` gesture |
 | `STARSTRUCK` | SOCIAL | `P3` | 5-point glowing star eyes + wide grin | `PEACE` gesture or reunion after `> 15 min` away (`4.0s`) |

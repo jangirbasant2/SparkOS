@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
                         onSelectAvatarPalette = viewModel::setAvatarPalette,
                         onToggleRetroPixelGrid = viewModel::setRetroPixelGridEffect,
                         onToggleFollowFaceOnScreen = viewModel::setFollowFaceOnScreen,
+                        onToggleAllowAiEmotionControl = viewModel::setAllowAiEmotionControl,
+                        onTogglePlayRetroSfx = viewModel::setPlayRetroReactionSfx,
                         onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO) },
                         onOpenFacesGuide = { viewModel.navigateTo(DeskBotRoute.FACES_GUIDE) },
                         onToggleCameraOverlay = viewModel::setShowCameraOverlay,

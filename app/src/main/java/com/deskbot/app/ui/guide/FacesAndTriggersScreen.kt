@@ -51,6 +51,7 @@ import com.deskbot.app.avatar.engine.MouthShape
 import com.deskbot.app.avatar.engine.PixelFaceCanvas
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.ui.theme.DeskBotColors
+import com.deskbot.app.vision.gestures.FingerGunTarget
 
 /**
  * Scrollable landscape visual reference of every DeskBot pixel-art expression,
@@ -251,16 +252,25 @@ private fun FaceTriggerCard(
     onTestClick: () -> Unit
 ) {
     val categoryColor = Color(spec.category.badgeArgb)
+    val cardShotTarget = when (spec.expression) {
+        AvatarFaceExpression.SHOT_LEFT_EYE -> FingerGunTarget.LEFT
+        AvatarFaceExpression.SHOT_RIGHT_EYE -> FingerGunTarget.RIGHT
+        AvatarFaceExpression.SHOT_BOTH_EYES -> FingerGunTarget.BOTH
+        else -> null
+    }
     val previewResolved = AvatarResolvedState(
         expression = spec.expression,
         activeSpecId = spec.id,
         followFaceOnScreen = false,
+        shotTarget = cardShotTarget,
+        shotElapsedMs = if (cardShotTarget != null) 1_200L else 0L,
         mouthShape = if (spec.isSpeakingPreview) MouthShape.WIDE_OPEN else MouthShape.CLOSED,
         isSpeaking = spec.isSpeakingPreview,
         isListening = spec.expression == AvatarFaceExpression.LISTENING,
         showZzzParticles = spec.expression == AvatarFaceExpression.SLEEPY,
         showStartleSpark = spec.expression == AvatarFaceExpression.SURPRISED,
         showQuestionSpark = spec.expression == AvatarFaceExpression.CURIOUS,
+        showSweatDrop = spec.expression == AvatarFaceExpression.NERVOUS_AIM,
         showSparkleOverlay = spec.expression == AvatarFaceExpression.HAPPY ||
             spec.expression == AvatarFaceExpression.GESTURE_SPARKLE ||
             spec.expression == AvatarFaceExpression.STARSTRUCK,

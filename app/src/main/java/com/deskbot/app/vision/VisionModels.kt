@@ -146,6 +146,7 @@ data class TrackingTelemetry(
     val handSummary: HandTrackingSummary = HandTrackingSummary(),
     val recognizedFace: RecognizedFace = RecognizedFace(),
     val activeGesture: GestureMatch? = null,
+    val fingerGunAimActive: Boolean = false,
     val timestampMs: Long = 0L
 )
 
@@ -210,6 +211,7 @@ data class VisionResult(
     val hands: List<HandDetectionData> = emptyList(),
     val expressions: List<ExpressionState> = emptyList(),
     val unknownGestureEvent: GestureEvent.UnknownGestureHeld? = null,
+    val fingerGunShotEvent: GestureEvent.FingerGunShot? = null,
     val frameWidth: Int = 0,
     val frameHeight: Int = 0,
     val previewWidth: Int = 0,

@@ -16,6 +16,7 @@ import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarResolvedState
 import com.deskbot.app.avatar.engine.CustomPixelPack
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.ApiKeyVerifier
@@ -127,7 +128,8 @@ class DeskBotViewModel(
     private val faceRecognitionTracker: FaceRecognitionTracker,
     private val customGestureRepository: CustomGestureRepository,
     private val voiceGestureBridge: VoiceGesturePromptBridge,
-    private val batteryStatusMonitor: BatteryStatusMonitor
+    private val batteryStatusMonitor: BatteryStatusMonitor,
+    private val retroSfxPlayer: RetroSoundEffectPlayer
 ) : ViewModel() {
 
     private val _route = MutableStateFlow(DeskBotRoute.HUD)
@@ -239,17 +241,18 @@ class DeskBotViewModel(
     )
 
     init {
-        // Forward normalized tracking error into Hardware actuator & update live Phase 5.1 center-locked avatar
+        // Forward normalized tracking error into Hardware actuator & update live Phase 5.2 center-locked avatar
         viewModelScope.launch {
             combine(
                 visionPipeline.results,
                 socialCompanionEngine.state,
                 voiceEngine.state,
                 voiceEngine.liveSnapshot,
-                settingsRepository.settings.map { it.followFaceOnScreen }.distinctUntilChanged()
-            ) { result, social, vState, vLive, followFace ->
-                Quint(result, social, vState, vLive, followFace)
-            }.collect { (result, social, vState, vLive, followFace) ->
+                settingsRepository.settings.map { it.followFaceOnScreen to it.allowAiEmotionControl }.distinctUntilChanged()
+            ) { result, social, vState, vLive, avatarFlags ->
+                Quint(result, social, vState, vLive, avatarFlags)
+            }.collect { (result, social, vState, vLive, avatarFlags) ->
+                val (followFace, allowAiEmotions) = avatarFlags
                 val telemetry = result.telemetry
                 if (telemetry.hasActiveTarget) {
                     avatarController.updateGazeTarget(
@@ -270,8 +273,21 @@ class DeskBotViewModel(
                     socialState = social,
                     voiceState = vState,
                     voiceLive = vLive,
-                    followFace = followFace
+                    followFace = followFace,
+                    allowAiEmotions = allowAiEmotions
                 )
+            }
+        }
+
+        // Trigger directional Finger-Gun "Bang!" animation + optional ducked 8-bit zap SFX
+        viewModelScope.launch {
+            voiceGestureBridge.fingerGunShots.collect { shot ->
+                avatarController.triggerFingerGunShot(shot.hand)
+                if (settingsRepository.settings.value.playRetroReactionSfx) {
+                    retroSfxPlayer.playZapShortCircuit(
+                        isAssistantSpeaking = voiceEngine.state.value == VoiceState.SPEAKING
+                    )
+                }
             }
         }
 
@@ -405,6 +421,14 @@ class DeskBotViewModel(
 
     fun setFollowFaceOnScreen(enabled: Boolean) {
         settingsRepository.setFollowFaceOnScreen(enabled)
+    }
+
+    fun setAllowAiEmotionControl(enabled: Boolean) {
+        settingsRepository.setAllowAiEmotionControl(enabled)
+    }
+
+    fun setPlayRetroReactionSfx(enabled: Boolean) {
+        settingsRepository.setPlayRetroReactionSfx(enabled)
     }
 
     fun previewExpressionForGuide(spec: AvatarExpressionSpec) {
@@ -603,6 +627,7 @@ class DeskBotViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        retroSfxPlayer.release()
         voiceEngine.release()
         visionPipeline.release()
     }
@@ -625,7 +650,8 @@ class DeskBotViewModel(
                 faceRecognitionTracker = container.faceRecognitionTracker,
                 customGestureRepository = container.customGestureRepository,
                 voiceGestureBridge = container.voiceGesturePromptBridge,
-                batteryStatusMonitor = container.batteryStatusMonitor
+                batteryStatusMonitor = container.batteryStatusMonitor,
+                retroSfxPlayer = container.retroSfxPlayer
             ) as T
         }
     }

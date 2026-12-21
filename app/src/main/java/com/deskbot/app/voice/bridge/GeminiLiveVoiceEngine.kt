@@ -12,6 +12,7 @@ import com.deskbot.app.social.SocialCompanionEngine
 import com.deskbot.app.vision.TrackingMode
 import com.deskbot.app.vision.VisionPipeline
 import com.deskbot.app.vision.gestures.CustomGestureRepository
+import com.deskbot.app.vision.gestures.FingerGunTarget
 import com.deskbot.app.vision.gestures.GestureEvent
 import com.deskbot.app.voice.VoiceAssistantEngine
 import com.deskbot.app.voice.VoiceEvent
@@ -67,6 +68,21 @@ class GeminiLiveVoiceEngine(
         onSetPreviewVisible = { visible -> settingsRepository.setShowCameraOverlay(visible) },
         phoneControlGateway = phoneControlGateway,
         isPhoneControlEnabled = { settingsRepository.settings.value.enableLocalPhoneControl },
+        avatarStateProvider = { avatarController?.resolvedState?.value ?: com.deskbot.app.avatar.engine.AvatarResolvedState() },
+        onSetAiEmotion = { rawExpr, durationSec ->
+            if (!settingsRepository.settings.value.allowAiEmotionControl) {
+                false
+            } else {
+                val parsed = AvatarFaceExpression.fromNameOrAlias(rawExpr)
+                if (parsed != null) {
+                    val ms = ((durationSec ?: 4.5f) * 1000f).toLong()
+                    avatarController?.triggerAiEmotion(parsed, durationMs = ms, fromExplicitToolCall = true)
+                    true
+                } else {
+                    false
+                }
+            }
+        },
         onSetAvatarExpression = { rawExpr ->
             val parsed = AvatarFaceExpression.fromNameOrAlias(rawExpr)
             if (parsed != null) {
@@ -112,11 +128,14 @@ class GeminiLiveVoiceEngine(
     @Volatile
     private var isExecutingToolCall = false
 
-    // Vision sync dedup & cooldown state
+    // Vision sync & animation self-awareness dedup state
     private var lastSyncedIdentity = ""
     private var lastSyncedMode = ""
     private var lastSyncedExpression = ""
     private var lastContextPushMs = 0L
+    private var prevMicSampleRms = 0f
+    private var lastNotifiedFaceAnimSpec = ""
+    private var lastFaceAnimNoticeMs = 0L
     private val knownGestureReactTimestamps = HashMap<String, Long>()
 
     init {
@@ -140,7 +159,7 @@ class GeminiLiveVoiceEngine(
             }
         }
 
-        // Reflect live audio RMS level, mic amplitude, & mute flag
+        // Reflect live audio RMS level, mic amplitude, transient "Bang!" spikes & mute flag
         scope.launch {
             combine(
                 audioEngine.audioLevel,
@@ -149,6 +168,15 @@ class GeminiLiveVoiceEngine(
             ) { level, micLevel, muted ->
                 Triple(level, micLevel, muted)
             }.collect { (level, micLevel, muted) ->
+                if (!muted) {
+                    val delta = micLevel - prevMicSampleRms
+                    if (delta > 0.22f && micLevel >= 0.40f) {
+                        visionPipeline.onMicAudioTransient(delta, micLevel)
+                    }
+                    prevMicSampleRms = micLevel
+                } else {
+                    prevMicSampleRms = 0f
+                }
                 _liveSnapshot.update {
                     it.copy(
                         audioLevel = level,
@@ -170,6 +198,40 @@ class GeminiLiveVoiceEngine(
         scope.launch {
             gesturePromptBridge.unknownGesturePrompts.collect { event ->
                 handleUnknownGestureHeld(event)
+            }
+        }
+
+        // Listen to Phase 5.2 FingerGunShot events -> dramatic live voice reaction!
+        scope.launch {
+            gesturePromptBridge.fingerGunShots.collect { shot ->
+                handleFingerGunShotVoiceReaction(shot)
+            }
+        }
+
+        // Animation Self-Awareness (Face -> Gemini) for high-impact face state transitions
+        avatarController?.let { controller ->
+            scope.launch {
+                controller.resolvedState.collect { resolved ->
+                    val specId = resolved.activeSpecId
+                    val isNotable = specId == "GESTURE_HEART" || specId == "LOW_BATTERY" || specId == "CHARGING"
+                    if (isNotable &&
+                        specId != lastNotifiedFaceAnimSpec &&
+                        webSocketClient.isReady() &&
+                        _state.value == VoiceState.LISTENING
+                    ) {
+                        val nowMs = SystemClock.uptimeMillis()
+                        if (nowMs - lastFaceAnimNoticeMs >= FACE_ANIM_NOTICE_COOLDOWN_MS) {
+                            lastFaceAnimNoticeMs = nowMs
+                            lastNotifiedFaceAnimSpec = specId
+                            webSocketClient.sendClientText(
+                                "[ANIMATION_EVENT] Your pixel face switched to $specId (${resolved.activeReason}). Stay in character.",
+                                turnComplete = false
+                            )
+                        }
+                    } else if (!isNotable) {
+                        lastNotifiedFaceAnimSpec = ""
+                    }
+                }
             }
         }
 
@@ -403,6 +465,30 @@ class GeminiLiveVoiceEngine(
         }
     }
 
+    private fun handleFingerGunShotVoiceReaction(shot: GestureEvent.FingerGunShot) {
+        if (!webSocketClient.isReady() || _state.value != VoiceState.LISTENING) return
+        val handLabel = shot.hand.name
+        val eyeSide = when (shot.hand) {
+            FingerGunTarget.LEFT -> "LEFT"
+            FingerGunTarget.RIGHT -> "RIGHT"
+            FingerGunTarget.BOTH -> "BOTH"
+        }
+        val exampleQuote = when (shot.hand) {
+            FingerGunTarget.LEFT -> "Ow! Hey, watch the left eye!"
+            FingerGunTarget.RIGHT -> "Ow! Hey, watch the right eye!"
+            FingerGunTarget.BOTH -> "Whoa—both eyes?! System rebooting!"
+        }
+        val prompt = "[SYSTEM EVENT: The user just playfully shot you with a finger gun using their $handLabel hand, " +
+            "short-circuiting your $eyeSide eye on screen! React out loud right now in 1 short playful dramatic sentence—" +
+            "e.g. \"$exampleQuote\"—while your eye sparks.]"
+        val nowMs = SystemClock.uptimeMillis()
+        pendingVoiceLatencyStartMs = nowMs
+        micPauseUntilMs = nowMs + PROACTIVE_MIC_PAUSE_MS
+        webSocketClient.sendAudioStreamEnd()
+        webSocketClient.sendRealtimeText(prompt)
+        Log.i(TAG, "Triggered Gemini Live shot reaction hand=$handLabel -> screenEye=$eyeSide")
+    }
+
     private fun tickSocialCompanion() {
         val nowMs = SystemClock.uptimeMillis()
         val settings = settingsRepository.settings.value
@@ -472,6 +558,7 @@ class GeminiLiveVoiceEngine(
             is LiveServerMessage.InputTranscription -> {
                 Log.i(TAG, "User speech: ${msg.text}")
                 val nowMs = SystemClock.uptimeMillis()
+                visionPipeline.onVoiceBangTranscript(msg.text)
                 socialCompanionEngine.recordUserSpoke(nowMs)
                 if (pendingVoiceLatencyStartMs == 0L) {
                     pendingVoiceLatencyStartMs = nowMs
@@ -481,6 +568,16 @@ class GeminiLiveVoiceEngine(
             }
             is LiveServerMessage.OutputTranscription -> {
                 Log.i(TAG, "DeskBot speech: ${msg.text}")
+                val controller = avatarController
+                if (controller != null && controller.shouldApplyTranscriptSentimentBackup()) {
+                    TranscriptSentimentMatcher.match(msg.text)?.let { expr ->
+                        controller.triggerAiEmotion(
+                            expression = expr,
+                            durationMs = 3_800L,
+                            fromExplicitToolCall = false
+                        )
+                    }
+                }
                 updateCaption(isUser = false, chunk = msg.text)
                 _events.tryEmit(VoiceEvent.AssistantResponse(msg.text))
             }
@@ -554,6 +651,7 @@ class GeminiLiveVoiceEngine(
         private const val SILENT_CONTEXT_MIN_INTERVAL_MS = 4_000L
         private const val SILENT_CONTEXT_REFRESH_MS = 8_000L
         private const val KNOWN_GESTURE_REACT_COOLDOWN_MS = 10_000L
+        private const val FACE_ANIM_NOTICE_COOLDOWN_MS = 15_000L
         private const val CAPTION_FADE_MS = 6_000L
     }
 }

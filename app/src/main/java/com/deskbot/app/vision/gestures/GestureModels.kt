@@ -45,12 +45,25 @@ data class CustomGesture(
 )
 
 /**
- * Events emitted by [GestureRecognizerEngine] for HUD prompts and Phase 4 Voice learning.
+ * Side of the shot from the user's real-world perspective facing the screen.
+ */
+enum class FingerGunTarget {
+    LEFT,
+    RIGHT,
+    BOTH
+}
+
+/**
+ * Events emitted by [GestureRecognizerEngine] / [FingerGunDetector] for HUD, Avatar, and Voice.
  */
 sealed interface GestureEvent {
     data class Recognized(val match: GestureMatch) : GestureEvent
     data class UnknownGestureHeld(
         val signature: GestureFeatureVector,
         val handCount: Int
+    ) : GestureEvent
+    data class FingerGunShot(
+        val hand: FingerGunTarget,
+        val viaAudioBooster: Boolean = false
     ) : GestureEvent
 }

@@ -24,6 +24,8 @@ interface SettingsRepository {
     fun setAvatarPalette(palette: AvatarPalette)
     fun setRetroPixelGridEffect(enabled: Boolean)
     fun setFollowFaceOnScreen(enabled: Boolean)
+    fun setAllowAiEmotionControl(enabled: Boolean)
+    fun setPlayRetroReactionSfx(enabled: Boolean)
 
     fun setShowCameraOverlay(enabled: Boolean)
     fun setShowMotorTelemetry(enabled: Boolean)
@@ -88,6 +90,16 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     override fun setFollowFaceOnScreen(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_FOLLOW_FACE_ON_SCREEN, enabled) }
         _settings.update { it.copy(followFaceOnScreen = enabled) }
+    }
+
+    override fun setAllowAiEmotionControl(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_ALLOW_AI_EMOTION_CONTROL, enabled) }
+        _settings.update { it.copy(allowAiEmotionControl = enabled) }
+    }
+
+    override fun setPlayRetroReactionSfx(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_PLAY_RETRO_REACTION_SFX, enabled) }
+        _settings.update { it.copy(playRetroReactionSfx = enabled) }
     }
 
     override fun setShowCameraOverlay(enabled: Boolean) {
@@ -211,6 +223,8 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
             avatarPalette = palette,
             retroPixelGridEffect = prefs.getBoolean(KEY_RETRO_PIXEL_GRID, true),
             followFaceOnScreen = prefs.getBoolean(KEY_FOLLOW_FACE_ON_SCREEN, false),
+            allowAiEmotionControl = prefs.getBoolean(KEY_ALLOW_AI_EMOTION_CONTROL, true),
+            playRetroReactionSfx = prefs.getBoolean(KEY_PLAY_RETRO_REACTION_SFX, true),
             showCameraOverlay = displayMode == DisplayMode.CAMERA_DEBUG,
             showMotorTelemetry = prefs.getBoolean(KEY_SHOW_MOTOR_TELEMETRY, true),
             showFaceContours = prefs.getBoolean(KEY_SHOW_FACE_CONTOURS, true),
@@ -270,6 +284,8 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         private const val KEY_AVATAR_PALETTE = "avatar_palette"
         private const val KEY_RETRO_PIXEL_GRID = "retro_pixel_grid_effect"
         private const val KEY_FOLLOW_FACE_ON_SCREEN = "follow_face_on_screen"
+        private const val KEY_ALLOW_AI_EMOTION_CONTROL = "allow_ai_emotion_control"
+        private const val KEY_PLAY_RETRO_REACTION_SFX = "play_retro_reaction_sfx"
         private const val KEY_SHOW_CAMERA_OVERLAY = "show_camera_overlay"
         private const val KEY_SHOW_MOTOR_TELEMETRY = "show_motor_telemetry"
         private const val KEY_SHOW_FACE_CONTOURS = "show_face_contours"

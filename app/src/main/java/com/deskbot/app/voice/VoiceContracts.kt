@@ -56,7 +56,9 @@ sealed interface VoiceEvent {
  */
 interface VoiceGesturePromptBridge {
     val unknownGesturePrompts: SharedFlow<GestureEvent.UnknownGestureHeld>
+    val fingerGunShots: SharedFlow<GestureEvent.FingerGunShot>
     fun publishUnknownGesture(event: GestureEvent.UnknownGestureHeld)
+    fun publishFingerGunShot(event: GestureEvent.FingerGunShot)
 }
 
 class SharedVoiceGesturePromptBridge : VoiceGesturePromptBridge {
@@ -66,8 +68,18 @@ class SharedVoiceGesturePromptBridge : VoiceGesturePromptBridge {
     override val unknownGesturePrompts: SharedFlow<GestureEvent.UnknownGestureHeld> =
         _unknownGesturePrompts.asSharedFlow()
 
+    private val _fingerGunShots = MutableSharedFlow<GestureEvent.FingerGunShot>(
+        extraBufferCapacity = 4
+    )
+    override val fingerGunShots: SharedFlow<GestureEvent.FingerGunShot> =
+        _fingerGunShots.asSharedFlow()
+
     override fun publishUnknownGesture(event: GestureEvent.UnknownGestureHeld) {
         _unknownGesturePrompts.tryEmit(event)
+    }
+
+    override fun publishFingerGunShot(event: GestureEvent.FingerGunShot) {
+        _fingerGunShots.tryEmit(event)
     }
 }
 

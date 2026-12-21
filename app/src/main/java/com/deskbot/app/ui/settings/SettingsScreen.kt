@@ -75,6 +75,8 @@ fun SettingsScreen(
     onSelectAvatarPalette: (AvatarPalette) -> Unit,
     onToggleRetroPixelGrid: (Boolean) -> Unit,
     onToggleFollowFaceOnScreen: (Boolean) -> Unit,
+    onToggleAllowAiEmotionControl: (Boolean) -> Unit,
+    onTogglePlayRetroSfx: (Boolean) -> Unit,
     onOpenPixelStudio: () -> Unit,
     onOpenFacesGuide: () -> Unit,
     onToggleCameraOverlay: (Boolean) -> Unit,
@@ -238,6 +240,20 @@ fun SettingsScreen(
                         subtitle = "Default OFF: keeps face dead-center for future pan-tilt motors while background offsetX/Y keeps tracking.",
                         checked = uiState.settings.followFaceOnScreen,
                         onCheckedChange = onToggleFollowFaceOnScreen
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Allow AI to Control Face Emotions",
+                        subtitle = "Lets Gemini Live call set_bot_emotion while speaking and keeps face/voice self-aware.",
+                        checked = uiState.settings.allowAiEmotionControl,
+                        onCheckedChange = onToggleAllowAiEmotionControl
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Play Retro Reaction SFX",
+                        subtitle = "Synthesized 8-bit zap sound effect on Finger-Gun shot reactions (auto-ducked during speech).",
+                        checked = uiState.settings.playRetroReactionSfx,
+                        onCheckedChange = onTogglePlayRetroSfx
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

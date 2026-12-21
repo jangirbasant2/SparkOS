@@ -33,5 +33,9 @@ interface VisionPipeline {
     fun requestImmediateVoiceSnapshot()
     fun captureLatestJpegSnapshot(maxDimension: Int = 512, quality: Int = 65): ByteArray?
 
+    // Phase 5.2: Audio-boosted Finger-Gun "Bang!" triggers
+    fun onMicAudioTransient(rmsDelta: Float, rmsLevel: Float) = Unit
+    fun onVoiceBangTranscript(transcript: String) = Unit
+
     fun release()
 }

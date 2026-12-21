@@ -1,5 +1,6 @@
 package com.deskbot.app.voice.bridge
 
+import com.deskbot.app.avatar.engine.AvatarResolvedState
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.vision.VisionResult
 import com.deskbot.app.vision.gestures.BuiltInGesture
@@ -79,6 +80,8 @@ class VoiceToolHandler(
     private val onSetPreviewVisible: (Boolean) -> Unit,
     private val phoneControlGateway: HostPhoneControlGateway? = null,
     private val isPhoneControlEnabled: () -> Boolean = { true },
+    private val avatarStateProvider: () -> AvatarResolvedState = { AvatarResolvedState() },
+    private val onSetAiEmotion: (String, Float?) -> Boolean = { _, _ -> false },
     private val onSetAvatarExpression: (String) -> Boolean = { false },
     private val onSetAvatarPalette: (String) -> Boolean = { false },
     private val onVoiceEvent: (VoiceEvent) -> Unit = {}
@@ -94,6 +97,7 @@ class VoiceToolHandler(
             "get_live_vision_state" -> handleGetLiveVisionState()
             "list_known_gestures" -> handleListKnownGestures()
             "set_camera_preview_visible" -> handleSetPreviewVisible(call)
+            "set_bot_emotion" -> handleSetBotEmotion(call)
             "set_avatar_expression" -> handleSetAvatarExpression(call)
             "set_avatar_palette" -> handleSetAvatarPalette(call)
             "get_phone_status",
@@ -156,6 +160,7 @@ class VoiceToolHandler(
     private fun handleGetLiveVisionState(): JSONObject {
         val vision = visionStateProvider()
         val t = vision.telemetry
+        val avatar = avatarStateProvider()
         return JSONObject()
             .put("tracking_mode", t.trackingMode.hudLabel)
             .put("recognized_user", t.recognizedFace.displayLabel)
@@ -166,11 +171,14 @@ class VoiceToolHandler(
             .put("attention", t.faceBehavior.attention.hudLabel)
             .put("mouth_state", t.faceBehavior.mouthState.name)
             .put("active_gesture", t.activeGesture?.label ?: "NONE")
+            .put("finger_gun_aiming", t.fingerGunAimActive)
             .put("hand_count", t.handSummary.handCount)
             .put("left_fingers_raised", t.handSummary.leftRaisedCount)
             .put("right_fingers_raised", t.handSummary.rightRaisedCount)
             .put("total_fingers_raised", t.handSummary.totalRaisedCount)
             .put("fps", t.fps.toDouble())
+            .put("current_avatar_expression", avatar.activeSpecId)
+            .put("avatar_trigger_reason", avatar.activeReason)
     }
 
     private fun handleListKnownGestures(): JSONObject {
@@ -205,9 +213,27 @@ class VoiceToolHandler(
             .put("display_mode", if (visible) "CAMERA_DEBUG" else "AVATAR")
     }
 
+    private fun handleSetBotEmotion(call: LiveFunctionCall): JSONObject {
+        val expr = argString(call, "expression")
+        val durationSec = argFloat(call, "duration_sec")
+        val clamped = (durationSec ?: 4.5f).coerceIn(1.5f, 10.0f)
+        val applied = expr.isNotBlank() && onSetAiEmotion(expr, clamped)
+        return if (applied) {
+            JSONObject()
+                .put("status", "ok")
+                .put("expression", expr.uppercase())
+                .put("duration_sec", clamped.toDouble())
+        } else {
+            JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown emotion or AI emotion control is disabled: $expr")
+        }
+    }
+
     private fun handleSetAvatarExpression(call: LiveFunctionCall): JSONObject {
         val expr = argString(call, "expression")
-        val applied = expr.isNotBlank() && onSetAvatarExpression(expr)
+        val durationSec = argFloat(call, "duration_sec")
+        val applied = expr.isNotBlank() && (onSetAiEmotion(expr, durationSec) || onSetAvatarExpression(expr))
         return if (applied) {
             JSONObject()
                 .put("status", "ok")
@@ -284,6 +310,14 @@ class VoiceToolHandler(
         return when (val v = call.args[key]) {
             is Number -> v.toInt()
             is String -> v.toIntOrNull()
+            else -> null
+        }
+    }
+
+    private fun argFloat(call: LiveFunctionCall, key: String): Float? {
+        return when (val v = call.args[key]) {
+            is Number -> v.toFloat()
+            is String -> v.toFloatOrNull()
             else -> null
         }
     }

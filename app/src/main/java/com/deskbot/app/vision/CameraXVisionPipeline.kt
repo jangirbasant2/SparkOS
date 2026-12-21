@@ -330,6 +330,14 @@ class CameraXVisionPipeline(
         customHandAnalyzer = analyzer
     }
 
+    override fun onMicAudioTransient(rmsDelta: Float, rmsLevel: Float) {
+        coordinator.onMicAudioTransient(rmsDelta, rmsLevel)
+    }
+
+    override fun onVoiceBangTranscript(transcript: String) {
+        coordinator.onVoiceBangTranscript(transcript)
+    }
+
     override fun setVoiceSnapshotEnabled(enabled: Boolean) {
         voiceSnapshotEnabled.set(enabled)
         if (enabled) {

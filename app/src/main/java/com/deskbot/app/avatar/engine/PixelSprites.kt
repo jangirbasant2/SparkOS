@@ -472,6 +472,49 @@ object PixelSprites {
         )
     )
 
+    // 8. SHOT / SHORT-CIRCUITED EYE: Squeezed shut X + damaged glitch frame + reboot half-open
+    val eyeShotDamagedX: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "..###......###..",
+            "..####....####..",
+            "...####..####...",
+            "....########....",
+            ".....WW##WW.....",
+            "......WWWW......",
+            ".....##WW##.....",
+            "....###..###....",
+            "...####..####...",
+            "..####....####..",
+            "..###......###..",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val eyeShotSqueezed: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "...###..........",
+            ".....####.......",
+            ".......####.....",
+            ".........WW##...",
+            ".......####.....",
+            ".....####.......",
+            "...###..........",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
     // ---- Mouth Stamps (16x16 centered at bottom face) ----
 
     val mouthClosedIdle: PixelStamp16x16 = parse16x16(
@@ -684,6 +727,27 @@ object PixelSprites {
         )
     )
 
+    val mouthNervousWavy: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "....####........",
+            "..###..###..###.",
+            "..........###...",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
     val mouthSleepyFlat: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -824,6 +888,19 @@ object PixelSprites {
             } else {
                 eyeGlitchBars to eyeGlitchBars.mirroredHorizontally()
             }
+            AvatarFaceExpression.NERVOUS_AIM -> eyeSurprised to eyeSurprised
+            AvatarFaceExpression.SHOT_LEFT_EYE -> {
+                val damaged = if (animPhase % 3 == 0) eyeGlitchBars else if (animPhase % 3 == 1) eyeShotDamagedX else eyeShotSqueezed
+                damaged to eyeSurprised
+            }
+            AvatarFaceExpression.SHOT_RIGHT_EYE -> {
+                val damaged = if (animPhase % 3 == 0) eyeGlitchBars else if (animPhase % 3 == 1) eyeShotDamagedX else eyeShotSqueezed.mirroredHorizontally()
+                eyeSurprised to damaged
+            }
+            AvatarFaceExpression.SHOT_BOTH_EYES -> {
+                val damaged = if (animPhase % 2 == 0) eyeShotDamagedX else eyeGlitchBars
+                damaged to damaged.mirroredHorizontally()
+            }
         }
     }
 
@@ -855,7 +932,11 @@ object PixelSprites {
                 AvatarFaceExpression.FOCUSED -> mouthFocusedLine
                 AvatarFaceExpression.DROWSY -> if (animPhase % 4 == 3) mouthMediumOpen else mouthSleepyFlat
                 AvatarFaceExpression.LOW_BATTERY -> mouthGrumpyStern
-                AvatarFaceExpression.GLITCH_ERROR -> mouthGlitchZigzag
+                AvatarFaceExpression.GLITCH_ERROR,
+                AvatarFaceExpression.SHOT_LEFT_EYE,
+                AvatarFaceExpression.SHOT_RIGHT_EYE,
+                AvatarFaceExpression.SHOT_BOTH_EYES -> mouthGlitchZigzag
+                AvatarFaceExpression.NERVOUS_AIM -> mouthNervousWavy
                 AvatarFaceExpression.SLEEPY -> mouthSleepyFlat
                 AvatarFaceExpression.IDLE,
                 AvatarFaceExpression.LISTENING -> mouthClosedIdle

@@ -64,6 +64,7 @@ import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_HIGHLIGHT
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PRIMARY
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.ui.theme.DeskBotColors
+import com.deskbot.app.vision.gestures.FingerGunTarget
 
 private enum class StudioStampSlot(val label: String) {
     LEFT_EYE("LEFT EYE"),
@@ -99,6 +100,10 @@ private enum class StudioPreviewPreset(
     LOW_BATTERY("LOW BATT", AvatarFaceExpression.LOW_BATTERY),
     CHARGING("CHARGING", AvatarFaceExpression.CHARGING),
     GLITCH_ERROR("GLITCH", AvatarFaceExpression.GLITCH_ERROR),
+    NERVOUS_AIM("NERVOUS AIM", AvatarFaceExpression.NERVOUS_AIM),
+    SHOT_LEFT_EYE("SHOT LEFT", AvatarFaceExpression.SHOT_LEFT_EYE),
+    SHOT_RIGHT_EYE("SHOT RIGHT", AvatarFaceExpression.SHOT_RIGHT_EYE),
+    SHOT_BOTH_EYES("SHOT BOTH", AvatarFaceExpression.SHOT_BOTH_EYES),
     SPEAKING("SPEAKING", AvatarFaceExpression.HAPPY, mouthShape = MouthShape.WIDE_OPEN, speaking = true),
     LISTENING("LISTENING", AvatarFaceExpression.LISTENING)
 }
@@ -384,15 +389,24 @@ fun PixelStudioScreen(
                     )
                 }
 
+                val studioShotTarget = when (selectedPreset) {
+                    StudioPreviewPreset.SHOT_LEFT_EYE -> FingerGunTarget.LEFT
+                    StudioPreviewPreset.SHOT_RIGHT_EYE -> FingerGunTarget.RIGHT
+                    StudioPreviewPreset.SHOT_BOTH_EYES -> FingerGunTarget.BOTH
+                    else -> null
+                }
                 val previewState = AvatarResolvedState(
                     expression = selectedPreset.expression,
                     followFaceOnScreen = false,
+                    shotTarget = studioShotTarget,
+                    shotElapsedMs = if (studioShotTarget != null) 1_200L else 0L,
                     mouthShape = selectedPreset.mouthShape,
                     isSpeaking = selectedPreset.speaking,
                     isListening = selectedPreset == StudioPreviewPreset.LISTENING,
                     showZzzParticles = selectedPreset == StudioPreviewPreset.SLEEPY,
                     showStartleSpark = selectedPreset == StudioPreviewPreset.SURPRISED,
                     showQuestionSpark = selectedPreset == StudioPreviewPreset.CURIOUS,
+                    showSweatDrop = selectedPreset == StudioPreviewPreset.NERVOUS_AIM,
                     showSparkleOverlay = selectedPreset == StudioPreviewPreset.HAPPY ||
                         selectedPreset == StudioPreviewPreset.SPARKLE ||
                         selectedPreset == StudioPreviewPreset.STARSTRUCK,

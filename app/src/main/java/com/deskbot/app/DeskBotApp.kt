@@ -3,6 +3,7 @@ package com.deskbot.app
 import android.app.Application
 import com.deskbot.app.avatar.AvatarController
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.avatar.studio.JsonCustomPixelPackRepository
 import com.deskbot.app.core.config.ApiKeyVerifier
@@ -95,6 +96,7 @@ class AppContainer(application: Application) {
 
     val deskBotAvatarController: DeskBotAvatarController by lazy { DeskBotAvatarController() }
     val avatarController: AvatarController get() = deskBotAvatarController
+    val retroSfxPlayer: RetroSoundEffectPlayer by lazy { RetroSoundEffectPlayer() }
     val customPixelPackRepository: CustomPixelPackRepository by lazy {
         JsonCustomPixelPackRepository(application)
     }

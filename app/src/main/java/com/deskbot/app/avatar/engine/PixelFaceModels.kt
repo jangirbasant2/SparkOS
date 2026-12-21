@@ -3,6 +3,7 @@ package com.deskbot.app.avatar.engine
 import com.deskbot.app.social.CompanionMood
 import com.deskbot.app.social.PresenceState
 import com.deskbot.app.vision.behavior.EmotionKind
+import com.deskbot.app.vision.gestures.FingerGunTarget
 import com.deskbot.app.voice.VoiceState
 import org.json.JSONArray
 import kotlin.math.abs
@@ -10,7 +11,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Distinct expressive pixel-art face states supported across Phase 5 & Phase 5.1.
+ * Distinct expressive pixel-art face states supported across Phase 5 & Phase 5.2.
  */
 enum class AvatarFaceExpression(val displayLabel: String) {
     IDLE("NEUTRAL"),
@@ -33,7 +34,11 @@ enum class AvatarFaceExpression(val displayLabel: String) {
     DROWSY("DROWSY"),
     LOW_BATTERY("LOW_BATTERY"),
     CHARGING("CHARGING"),
-    GLITCH_ERROR("GLITCH_ERROR");
+    GLITCH_ERROR("GLITCH_ERROR"),
+    NERVOUS_AIM("NERVOUS_AIM"),
+    SHOT_LEFT_EYE("SHOT_LEFT_EYE"),
+    SHOT_RIGHT_EYE("SHOT_RIGHT_EYE"),
+    SHOT_BOTH_EYES("SHOT_BOTH_EYES");
 
     companion object {
         fun fromNameOrAlias(raw: String): AvatarFaceExpression? {
@@ -53,24 +58,25 @@ enum class AvatarFaceExpression(val displayLabel: String) {
                 "GESTURE_SPARKLE", "GESTURE_THUMBS_UP", "SPARKLE", "THUMBS_UP", "THUMBSUP" -> GESTURE_SPARKLE
                 "GESTURE_CROSS", "CROSS", "NO", "X" -> GESTURE_CROSS
                 "CURIOUS", "CONFUSED", "QUESTION", "QUESTIONING" -> CURIOUS
-                "STARSTRUCK", "STAR_EYES", "STARS", "EXCITED", "PEACE" -> STARSTRUCK
+                "STARSTRUCK", "STAR_EYES", "STARS", "EXCITED", "IMPRESSED", "PEACE" -> STARSTRUCK
                 "COOL", "PROUD", "SHADES", "SUNGLASSES" -> COOL
                 "SHY_BLUSH", "SHY", "BLUSH", "APPRECIATIVE" -> SHY_BLUSH
-                "WINK", "CHEEKY", "OK" -> WINK
+                "WINK", "CHEEKY", "TEASING", "JOKING", "OK" -> WINK
                 "GRUMPY", "ANNOYED", "MOCK_ANNOYED", "THUMBS_DOWN", "STERN" -> GRUMPY
                 "DROWSY", "TIRED", "YAWN" -> DROWSY
                 "LOW_BATTERY", "BATTERY_LOW", "WEAK" -> LOW_BATTERY
                 "CHARGING", "ENERGIZED", "PLUGGED_IN" -> CHARGING
                 "GLITCH_ERROR", "GLITCH", "DIZZY", "ERROR", "OFFLINE" -> GLITCH_ERROR
+                "NERVOUS_AIM", "NERVOUS", "AIM", "FINGER_GUN_AIM" -> NERVOUS_AIM
+                "SHOT_LEFT_EYE", "SHOT_LEFT" -> SHOT_LEFT_EYE
+                "SHOT_RIGHT_EYE", "SHOT_RIGHT" -> SHOT_RIGHT_EYE
+                "SHOT_BOTH_EYES", "SHOT_BOTH", "KO" -> SHOT_BOTH_EYES
                 else -> entries.firstOrNull { it.name == norm }
             }
         }
     }
 }
 
-/**
- * 5 discrete mouth animation buckets synced to live 24 kHz TTS amplitude.
- */
 enum class MouthShape {
     CLOSED,
     SMALL_OVAL,
@@ -79,11 +85,6 @@ enum class MouthShape {
     HAPPY_TALK
 }
 
-/**
- * 16x16 virtual stamp matrix (`256` integer color indices):
- * `0` = transparent, `1` = primary palette color, `2` = crisp white highlight, `3` = accent/blush,
- * `4` = pupil anchor slot shifted inside eye, `5` = shaded dark lens tint (`COOL` shades).
- */
 data class PixelStamp16x16(
     val cells: List<Int> = List(CELL_COUNT) { CELL_EMPTY }
 ) {
@@ -143,9 +144,6 @@ data class PixelStamp16x16(
     }
 }
 
-/**
- * Persisted user-drawn Studio stamp pack overriding Eyes and/or Mouth cleanly on the 64x36 grid.
- */
 data class CustomPixelPack(
     val enabled: Boolean = false,
     val useSymmetryForEyes: Boolean = true,
@@ -155,16 +153,21 @@ data class CustomPixelPack(
 )
 
 /**
- * Snapshot of live vision, social, battery, and voice signals consumed by [AvatarStateResolver].
+ * Snapshot of live vision, social, battery, finger-gun, AI emotion, and voice signals.
  */
 data class AvatarSensorInputs(
     val nowMs: Long,
     val followFaceOnScreen: Boolean = false,
+    val allowAiEmotionControl: Boolean = true,
     val hasActiveTarget: Boolean = false,
     val targetOffsetX: Float = 0f,
     val targetOffsetY: Float = 0f,
     val sustainedEmotion: EmotionKind = EmotionKind.NEUTRAL,
     val activeGestureLabel: String? = null,
+    val nervousAimActive: Boolean = false,
+    val activeShotTarget: FingerGunTarget? = null,
+    val shotElapsedMs: Long = 0L,
+    val isPostShotGrumpyActive: Boolean = false,
     val presenceState: PresenceState = PresenceState.AWAY_QUIET,
     val absenceDurationMs: Long = 0L,
     val lastSocialEvent: String? = null,
@@ -185,13 +188,11 @@ data class AvatarSensorInputs(
     val isCharging: Boolean = false,
     val localHourOfDay: Int = 12,
     val localMinuteOfDay: Int = 0,
+    val aiEmotionOverride: AvatarFaceExpression? = null,
     val overrideExpression: AvatarFaceExpression? = null,
     val overrideSpeakingPreview: Boolean = false
 )
 
-/**
- * Complete resolved animation frame data fed into the 60 FPS [PixelFaceCanvas].
- */
 data class AvatarResolvedState(
     val expression: AvatarFaceExpression = AvatarFaceExpression.IDLE,
     val activeSpecId: String = "NEUTRAL",
@@ -203,12 +204,15 @@ data class AvatarResolvedState(
     val eyeShiftGridY: Int = 0,
     val pupilShiftGridX: Int = 0,
     val pupilShiftGridY: Int = 0,
+    val shotTarget: FingerGunTarget? = null,
+    val shotElapsedMs: Long = 0L,
     val mouthShape: MouthShape = MouthShape.CLOSED,
     val isSpeaking: Boolean = false,
     val isListening: Boolean = false,
     val showZzzParticles: Boolean = false,
     val showStartleSpark: Boolean = false,
     val showQuestionSpark: Boolean = false,
+    val showSweatDrop: Boolean = false,
     val showSparkleOverlay: Boolean = false,
     val showHeartBlush: Boolean = false,
     val showLowBatteryIcon: Boolean = false,
@@ -221,9 +225,6 @@ data class AvatarResolvedState(
     }
 }
 
-/**
- * Pure spring-smoothed gaze & autonomous blinking animator state machine.
- */
 class PixelGazeInterpolator {
     var currentX: Float = 0f
         private set
@@ -274,7 +275,11 @@ class PixelGazeInterpolator {
 }
 
 /**
- * Pure deterministic resolver applying Phase 5.1 center lock + strict priority hierarchy.
+ * Pure deterministic resolver applying Phase 5.2 priority hierarchy:
+ * DAMAGE_REACTION > SYSTEM_EVENT (ERROR/CHARGING) > ACTIVE_GESTURE / NERVOUS_AIM / UNKNOWN
+ * > AI_EXPRESSED_EMOTION (Gemini set_bot_emotion) > PHONE_ACTION (COOL) > SOCIAL_REACTION
+ * > USER_SUSTAINED_EMOTION / LATE_NIGHT > LOW_BATTERY > LISTENING / IDLE —
+ * with live TTS mouth lip-sync layered on top while speaking!
  */
 object AvatarStateResolver {
     const val SUDDEN_JUMP_DURATION_MS = 400L
@@ -282,11 +287,26 @@ object AvatarStateResolver {
     const val AWAY_SLEEP_THRESHOLD_MS = 20_000L
     const val LOW_BATTERY_PERCENT = 20
 
+    const val SHOT_FLASH_END_MS = 250L
+    const val SHOT_SPARK_END_MS = 3_500L
+    const val SHOT_TOTAL_DURATION_MS = 4_200L
+
     private data class ExpressionResolution(
         val expression: AvatarFaceExpression,
         val specId: String,
-        val reason: String
+        val reason: String,
+        val isAiDriven: Boolean = false
     )
+
+    /**
+     * Exact perspective mapping from user's POV looking at screen:
+     * User RIGHT hand shoots screen-RIGHT eye; User LEFT hand shoots screen-LEFT eye.
+     */
+    fun mapFingerGunTargetToExpression(target: FingerGunTarget): AvatarFaceExpression = when (target) {
+        FingerGunTarget.LEFT -> AvatarFaceExpression.SHOT_LEFT_EYE
+        FingerGunTarget.RIGHT -> AvatarFaceExpression.SHOT_RIGHT_EYE
+        FingerGunTarget.BOTH -> AvatarFaceExpression.SHOT_BOTH_EYES
+    }
 
     fun resolve(
         inputs: AvatarSensorInputs,
@@ -296,7 +316,6 @@ object AvatarStateResolver {
         val resolution = resolveWithReason(inputs)
         val expression = resolution.expression
 
-        // Strict Phase 5.1 Center Lock: keep face dead-center (0, 0) unless Follow Face on Screen is explicitly ON
         val effectiveGazeX: Float
         val effectiveGazeY: Float
         val eyeShiftX: Int
@@ -319,6 +338,13 @@ object AvatarStateResolver {
             eyeShiftY = (gy * 2.0f).roundToInt().coerceIn(-2, 2)
             pupilShiftX = (gx * 4.0f).roundToInt().coerceIn(-4, 4)
             pupilShiftY = (gy * 2.5f).roundToInt().coerceIn(-2, 2)
+        }
+
+        val resolvedShotTarget: FingerGunTarget? = when (expression) {
+            AvatarFaceExpression.SHOT_LEFT_EYE -> FingerGunTarget.LEFT
+            AvatarFaceExpression.SHOT_RIGHT_EYE -> FingerGunTarget.RIGHT
+            AvatarFaceExpression.SHOT_BOTH_EYES -> FingerGunTarget.BOTH
+            else -> null
         }
 
         val isSpeaking = inputs.voiceState == VoiceState.SPEAKING || inputs.overrideSpeakingPreview
@@ -345,6 +371,7 @@ object AvatarStateResolver {
         val showSpark = expression == AvatarFaceExpression.SURPRISED &&
             (isSuddenJumpWindow || inputs.overrideExpression == AvatarFaceExpression.SURPRISED)
         val showQuestion = expression == AvatarFaceExpression.CURIOUS
+        val showSweat = expression == AvatarFaceExpression.NERVOUS_AIM
         val showSparkle = expression == AvatarFaceExpression.GESTURE_SPARKLE ||
             expression == AvatarFaceExpression.HAPPY ||
             expression == AvatarFaceExpression.STARSTRUCK
@@ -361,15 +388,18 @@ object AvatarStateResolver {
             nowMs = inputs.nowMs
         )
 
-        val finalSpecId = if (isSpeaking && inputs.overrideExpression == null && expression != AvatarFaceExpression.GLITCH_ERROR && expression != AvatarFaceExpression.CHARGING) {
-            "SPEAKING"
-        } else {
-            resolution.specId
-        }
-        val finalReason = if (isSpeaking && finalSpecId == "SPEAKING") {
-            "Assistant speaking (${mouthShape.name})"
-        } else {
-            resolution.reason
+        val keepOwnSpec = resolvedShotTarget != null ||
+            expression == AvatarFaceExpression.NERVOUS_AIM ||
+            expression == AvatarFaceExpression.GLITCH_ERROR ||
+            expression == AvatarFaceExpression.CHARGING ||
+            resolution.isAiDriven ||
+            inputs.overrideExpression != null
+
+        val finalSpecId = if (isSpeaking && !keepOwnSpec) "SPEAKING" else resolution.specId
+        val finalReason = when {
+            isSpeaking && resolution.isAiDriven -> "${resolution.reason} (lip-sync active)"
+            isSpeaking && finalSpecId == "SPEAKING" -> "Assistant speaking (${mouthShape.name})"
+            else -> resolution.reason
         }
 
         return AvatarResolvedState(
@@ -383,12 +413,15 @@ object AvatarStateResolver {
             eyeShiftGridY = eyeShiftY,
             pupilShiftGridX = pupilShiftX,
             pupilShiftGridY = pupilShiftY,
+            shotTarget = resolvedShotTarget,
+            shotElapsedMs = if (resolvedShotTarget != null) inputs.shotElapsedMs.coerceAtLeast(0L) else 0L,
             mouthShape = mouthShape,
             isSpeaking = isSpeaking,
             isListening = isListening,
             showZzzParticles = showZzz,
             showStartleSpark = showSpark,
             showQuestionSpark = showQuestion,
+            showSweatDrop = showSweat,
             showSparkleOverlay = showSparkle,
             showHeartBlush = showBlush,
             showLowBatteryIcon = showLowBatt,
@@ -402,19 +435,28 @@ object AvatarStateResolver {
         return resolveWithReason(inputs).expression
     }
 
-    /**
-     * Deterministic priority order:
-     * System Error / Charging -> Unknown/Gesture/Post-Heart -> Phone Action -> Social Reaction
-     * -> Sustained Emotion / Late Night Drowsy -> Low Battery -> Listening / Neutral.
-     */
     private fun resolveWithReason(inputs: AvatarSensorInputs): ExpressionResolution {
-        // 0. Explicit Voice / Studio / Guide-Test override
+        // 0. Explicit Studio / Guide Test / Direct Voice override
         inputs.overrideExpression?.let { expr ->
             val spec = AvatarExpressionCatalog.specForExpression(expr, inputs.overrideSpeakingPreview)
-            return ExpressionResolution(expr, spec.id, "Preview / voice override (${spec.displayName})")
+            return ExpressionResolution(expr, spec.id, "Preview / manual override (${spec.displayName})")
         }
 
-        // 1. System critical feedback: Glitch Error > Charging celebration
+        // 1. DAMAGE_REACTION (Highest live reactive priority!)
+        if (inputs.activeShotTarget != null && inputs.shotElapsedMs in 0L..SHOT_TOTAL_DURATION_MS) {
+            val expr = mapFingerGunTargetToExpression(inputs.activeShotTarget)
+            val label = expr.name
+            return ExpressionResolution(
+                expression = expr,
+                specId = label,
+                reason = "Finger-gun shot reaction (${inputs.activeShotTarget.name.lowercase()} hand)"
+            )
+        }
+        if (inputs.isPostShotGrumpyActive) {
+            return ExpressionResolution(AvatarFaceExpression.GRUMPY, "GRUMPY", "Recovering glare after getting shot")
+        }
+
+        // 2. SYSTEM_EVENT: Glitch Error > Charging celebration
         if (inputs.isGlitchErrorActive || inputs.voiceState == VoiceState.ERROR) {
             return ExpressionResolution(AvatarFaceExpression.GLITCH_ERROR, "GLITCH_ERROR", "Voice WebSocket error / disconnect")
         }
@@ -422,7 +464,7 @@ object AvatarStateResolver {
             return ExpressionResolution(AvatarFaceExpression.CHARGING, "CHARGING", "Type-C / USB power connected")
         }
 
-        // 2. Active Hand Gestures & Unknown Gesture Question
+        // 3. ACTIVE_HAND_GESTURE / NERVOUS_AIM / UNKNOWN_GESTURE / Post-Heart Shy
         val gestureUpper = inputs.activeGestureLabel.orEmpty().trim().uppercase()
         when (gestureUpper) {
             "HEART" -> return ExpressionResolution(AvatarFaceExpression.GESTURE_HEART, "GESTURE_HEART", "Gesture detected: HEART")
@@ -432,6 +474,9 @@ object AvatarStateResolver {
             "THUMBS DOWN", "THUMBS_DOWN" -> return ExpressionResolution(AvatarFaceExpression.GRUMPY, "GRUMPY", "Gesture detected: THUMBS DOWN")
             "CROSS" -> return ExpressionResolution(AvatarFaceExpression.GESTURE_CROSS, "GESTURE_CROSS", "Gesture detected: CROSS")
         }
+        if (inputs.nervousAimActive) {
+            return ExpressionResolution(AvatarFaceExpression.NERVOUS_AIM, "NERVOUS_AIM", "Finger-gun aiming pose (>250ms)")
+        }
         if (inputs.isUnknownGestureRecent || inputs.isExecutingToolOrGesture) {
             val reason = if (inputs.isUnknownGestureRecent) "Unknown gesture held steady (1.5s)" else "Asking / processing gesture"
             return ExpressionResolution(AvatarFaceExpression.CURIOUS, "CURIOUS", reason)
@@ -440,17 +485,28 @@ object AvatarStateResolver {
             return ExpressionResolution(AvatarFaceExpression.SHY_BLUSH, "SHY_BLUSH", "Post-Heart blush follow-through")
         }
 
-        // 3. Phone action / newly taught custom gesture completion (3s COOL sunglasses)
+        // 4. AI_EXPRESSED_EMOTION (Gemini set_bot_emotion / transcript sentiment backup)
+        if (inputs.allowAiEmotionControl && inputs.aiEmotionOverride != null) {
+            val spec = AvatarExpressionCatalog.specForExpression(inputs.aiEmotionOverride, isSpeaking = false)
+            return ExpressionResolution(
+                expression = inputs.aiEmotionOverride,
+                specId = spec.id,
+                reason = "AI emotion (${spec.displayName})",
+                isAiDriven = true
+            )
+        }
+
+        // 5. PHONE_ACTION_FEEDBACK
         if (inputs.isCoolFeedbackActive) {
             return ExpressionResolution(AvatarFaceExpression.COOL, "COOL", "Phone control action or gesture saved")
         }
 
-        // 4. Voice connecting
+        // 6. Voice connecting
         if (inputs.voiceState == VoiceState.CONNECTING) {
             return ExpressionResolution(AvatarFaceExpression.FOCUSED, "FOCUSED", "Connecting Gemini Live session")
         }
 
-        // 5. Social reactions: >15m reunion STARSTRUCK, sudden pop-in jump/mood, proactive check-in wink, away drowsy/sleep
+        // 7. SOCIAL_REACTION
         if (inputs.isReunionStarstruckActive) {
             return ExpressionResolution(AvatarFaceExpression.STARSTRUCK, "STARSTRUCK", "Enthusiastic reunion after >15 min away")
         }
@@ -481,7 +537,7 @@ object AvatarStateResolver {
             }
         }
 
-        // 6. User sustained FACS emotions
+        // 8. USER_SUSTAINED_EMOTION
         when (inputs.sustainedEmotion) {
             EmotionKind.HAPPY -> return ExpressionResolution(AvatarFaceExpression.HAPPY, "HAPPY", "User sustained HAPPY")
             EmotionKind.ANGRY, EmotionKind.SAD -> return ExpressionResolution(AvatarFaceExpression.EMPATHETIC, "EMPATHETIC", "User sustained ${inputs.sustainedEmotion.name}")
@@ -491,18 +547,17 @@ object AvatarStateResolver {
             EmotionKind.NEUTRAL -> Unit
         }
 
-        // Late-night idle DROWSY (after 23:30 or before 05:00)
         val isLateNight = (inputs.localHourOfDay == 23 && inputs.localMinuteOfDay >= 30) || inputs.localHourOfDay < 5
         if (isLateNight && inputs.voiceState == VoiceState.OFFLINE) {
             return ExpressionResolution(AvatarFaceExpression.DROWSY, "DROWSY", "Late night idle (after 11:30 PM)")
         }
 
-        // 7. Low Battery warning when unplugged (<= 20%)
+        // 9. LOW_BATTERY
         if (inputs.batteryPercent in 1..LOW_BATTERY_PERCENT && !inputs.isCharging) {
             return ExpressionResolution(AvatarFaceExpression.LOW_BATTERY, "LOW_BATTERY", "Battery at ${inputs.batteryPercent}% unplugged")
         }
 
-        // 8. Voice listening vs default neutral center idle
+        // 10. LISTENING / IDLE (NEUTRAL)
         return if (inputs.voiceState == VoiceState.LISTENING) {
             ExpressionResolution(AvatarFaceExpression.LISTENING, "LISTENING", "Listening via Gemini Live mic")
         } else {

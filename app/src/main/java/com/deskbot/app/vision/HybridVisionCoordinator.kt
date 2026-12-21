@@ -3,6 +3,7 @@ package com.deskbot.app.vision
 import android.os.SystemClock
 import android.util.Log
 import com.deskbot.app.vision.behavior.FacialBehaviorClassifier
+import com.deskbot.app.vision.gestures.FingerGunDetector
 import com.deskbot.app.vision.gestures.GestureEvent
 import com.deskbot.app.vision.gestures.GestureMatch
 import com.deskbot.app.vision.gestures.GestureRecognizerEngine
@@ -31,6 +32,7 @@ class HybridVisionCoordinator(
     )
     private val oneEuroHandFilter = OneEuroHandFilter()
     private val facialBehaviorClassifier = FacialBehaviorClassifier()
+    private val fingerGunDetector = FingerGunDetector()
 
     private var latestFaces: List<FaceDetectionData> = emptyList()
     private var latestPoseTargets: List<FaceDetectionData> = emptyList()
@@ -50,6 +52,7 @@ class HybridVisionCoordinator(
     private var latestBehavior = FaceBehaviorState()
     private var latestRecognizedFace = RecognizedFace()
     private var latestGesture: GestureMatch? = null
+    private var latestFingerGunAimActive: Boolean = false
 
     // FPS tracking across Face/Pose pipeline updates
     private var fpsWindowStartMs = 0L
@@ -78,8 +81,10 @@ class HybridVisionCoordinator(
             latestBehavior = facialBehaviorClassifier.reset()
             latestRecognizedFace = RecognizedFace()
             latestGesture = null
+            latestFingerGunAimActive = false
             faceRecognitionTracker?.resetVotes()
             gestureRecognizerEngine?.resetTransientState()
+            fingerGunDetector.reset()
             smoother.reset()
             oneEuroHandFilter.reset()
         }
@@ -141,6 +146,7 @@ class HybridVisionCoordinator(
         isMirrored: Boolean
     ): VisionResult {
         var emittedUnknownGesture: GestureEvent.UnknownGestureHeld? = null
+        var emittedFingerGunShot: GestureEvent.FingerGunShot? = null
         val snapshot = synchronized(stateLock) {
             val nowMs = SystemClock.uptimeMillis()
 
@@ -204,17 +210,22 @@ class HybridVisionCoordinator(
             }
             val handSummary = HandFingerAnalyzer.summarize(smoothedHands)
 
-            // Phase 3 gesture classification (only advance motion/debounce on new hand ticks or >=65ms)
-            if (gestureRecognizerEngine != null) {
+            // Phase 3 gesture classification + Phase 5.2 finger-gun aim & recoil detector
+            if (gestureRecognizerEngine != null || handTrackingEnabled) {
                 val hasSkeletonHands = smoothedHands.any { it.trackingSource == TrackingSource.HAND_SKELETON }
                 if (!handTrackingEnabled || !hasSkeletonHands) {
-                    val eval = gestureRecognizerEngine.evaluate(emptyList(), nowMs)
-                    latestGesture = eval.activeGesture
+                    val eval = gestureRecognizerEngine?.evaluate(emptyList(), nowMs)
+                    latestGesture = eval?.activeGesture
+                    val gunEval = fingerGunDetector.evaluate(emptyList(), nowMs)
+                    latestFingerGunAimActive = gunEval.nervousAimActive
                     lastGestureEvalMs = nowMs
                 } else if (handSequence != lastProcessedHandSeq || (nowMs - lastGestureEvalMs) >= GESTURE_EVAL_MIN_INTERVAL_MS) {
-                    val eval = gestureRecognizerEngine.evaluate(smoothedHands, nowMs)
-                    latestGesture = eval.activeGesture
-                    emittedUnknownGesture = eval.unknownEvent
+                    val eval = gestureRecognizerEngine?.evaluate(smoothedHands, nowMs)
+                    latestGesture = eval?.activeGesture
+                    emittedUnknownGesture = eval?.unknownEvent
+                    val gunEval = fingerGunDetector.evaluate(smoothedHands, nowMs)
+                    latestFingerGunAimActive = gunEval.nervousAimActive
+                    emittedFingerGunShot = gunEval.shotEvent
                     lastProcessedHandSeq = handSequence
                     lastGestureEvalMs = nowMs
                 }
@@ -289,7 +300,8 @@ class HybridVisionCoordinator(
                     faceBehavior = latestBehavior,
                     handSummary = handSummary,
                     recognizedFace = latestRecognizedFace,
-                    activeGesture = latestGesture
+                    activeGesture = latestGesture,
+                    fingerGunAimActive = latestFingerGunAimActive
                 )
             } else {
                 val (heldTarget, heldTelemetry) = smoother.updateWithNoDetection(
@@ -315,7 +327,8 @@ class HybridVisionCoordinator(
                     faceBehavior = latestBehavior,
                     handSummary = handSummary,
                     recognizedFace = latestRecognizedFace,
-                    activeGesture = latestGesture
+                    activeGesture = latestGesture,
+                    fingerGunAimActive = latestFingerGunAimActive
                 )
             }
 
@@ -325,6 +338,7 @@ class HybridVisionCoordinator(
                 hands = smoothedHands,
                 expressions = expressions,
                 unknownGestureEvent = emittedUnknownGesture,
+                fingerGunShotEvent = emittedFingerGunShot,
                 frameWidth = frameWidth,
                 frameHeight = frameHeight,
                 previewWidth = previewWidth,
@@ -337,8 +351,28 @@ class HybridVisionCoordinator(
             Log.i(TAG, "UnknownGestureHeld emitted (hands=${event.handCount}) — ready for teach/voice prompt")
             voiceGestureBridge?.publishUnknownGesture(event)
         }
+        emittedFingerGunShot?.let { shot ->
+            Log.i(TAG, "FINGER_GUN_SHOT emitted hand=${shot.hand} audioBoost=${shot.viaAudioBooster}")
+            voiceGestureBridge?.publishFingerGunShot(shot)
+        }
 
         return snapshot
+    }
+
+    fun onMicAudioTransient(rmsDelta: Float, rmsLevel: Float, nowMs: Long = SystemClock.uptimeMillis()) {
+        val shot = fingerGunDetector.onMicAudioTransient(rmsDelta, rmsLevel, nowMs)
+        if (shot != null) {
+            Log.i(TAG, "FINGER_GUN_SHOT (Audio Transient) hand=${shot.hand}")
+            voiceGestureBridge?.publishFingerGunShot(shot)
+        }
+    }
+
+    fun onVoiceBangTranscript(transcript: String, nowMs: Long = SystemClock.uptimeMillis()) {
+        val shot = fingerGunDetector.onVoiceBangTranscript(transcript, nowMs)
+        if (shot != null) {
+            Log.i(TAG, "FINGER_GUN_SHOT (Voice Keyword) hand=${shot.hand}")
+            voiceGestureBridge?.publishFingerGunShot(shot)
+        }
     }
 
     private fun updateFps(nowMs: Long): Float {

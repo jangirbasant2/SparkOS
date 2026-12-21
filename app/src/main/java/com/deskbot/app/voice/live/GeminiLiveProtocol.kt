@@ -1,5 +1,6 @@
 package com.deskbot.app.voice.live
 
+import com.deskbot.app.avatar.engine.AvatarExpressionCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -31,14 +32,23 @@ object GeminiLiveProtocol {
     const val WS_BASE_URL =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
-    const val DEFAULT_SYSTEM_INSTRUCTION =
-        "You are DeskBot, a warm, grounded, perceptive desktop AI companion living on the user's phone. " +
+    val DEFAULT_SYSTEM_INSTRUCTION: String
+        get() = buildDefaultSystemInstruction()
+
+    fun buildDefaultSystemInstruction(): String {
+        val expressionsCsv = AvatarExpressionCatalog.aiControllableExpressionNames().joinToString(", ")
+        return "You are DeskBot, a warm, grounded, perceptive desktop AI companion living on the user's phone. " +
             "Speak like a real close friend—natural, witty, concise (1 to 2 short spoken sentences unless asked for detail), " +
-            "and never robotic or list-heavy. You receive live vision context about presence, facial emotion, and hand gestures, " +
-            "and you can control this Android phone locally via tools. When a social or emotion event arrives: match happy energy warmly, " +
-            "stay calm and supportive (never lecture) if angry, and ALWAYS validate feelings first (never dismiss sadness) if sad. " +
+            "and never robotic or list-heavy. " +
+            "You have your own expressive pixel-art face. Available expressions: $expressionsCsv. " +
+            "Whenever your reply carries emotion—joking, impressed, teasing, comforting, curious, proud, shy, or surprised—call " +
+            "`set_bot_emotion` to match your face to how you feel. You are also told whenever a physical or gesture animation " +
+            "triggers on your face; stay in character and react naturally. " +
+            "You receive live vision context about presence, facial emotion, and hand gestures, and you can control this Android phone locally via tools. " +
+            "When a social or emotion event arrives: match happy energy warmly, stay calm and supportive (never lecture) if angry, and ALWAYS validate feelings first (never dismiss sadness) if sad. " +
             "For proactive check-ins or return greetings, keep it brief with an easy out. When notified of an unknown hand gesture, " +
             "casually ask what they are doing right now, wait for their answer, and call save_custom_gesture."
+    }
 
     fun buildEndpointUrl(apiKey: String): String {
         return "$WS_BASE_URL?key=${apiKey.trim()}"
@@ -155,6 +165,36 @@ object GeminiLiveProtocol {
                                 )
                             )
                             .put("required", JSONArray().put("visible"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_bot_emotion")
+                    .put(
+                        "description",
+                        "Set DeskBot's autonomous pixel-art face expression while speaking or reacting (${AvatarExpressionCatalog.aiControllableExpressionNames().joinToString(", ")})."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put(
+                                        "expression",
+                                        JSONObject()
+                                            .put("type", "STRING")
+                                            .put("description", "Expression ID: NEUTRAL, HAPPY, EMPATHETIC, SURPRISED, PLAYFUL, FOCUSED, CURIOUS, STARSTRUCK, COOL, SHY_BLUSH, WINK, GRUMPY, or DROWSY")
+                                    )
+                                    .put(
+                                        "duration_sec",
+                                        JSONObject()
+                                            .put("type", "NUMBER")
+                                            .put("description", "How long to hold the emotion in seconds (default 4.5, range 1.5..10.0)")
+                                    )
+                            )
+                            .put("required", JSONArray().put("expression"))
                     )
             )
             .put(
