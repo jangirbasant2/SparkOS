@@ -19,6 +19,7 @@ import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_EMPTY
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_HIGHLIGHT
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PRIMARY
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PUPIL
+import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_SHADED_LENS
 import com.deskbot.app.core.config.AvatarPalette
 import kotlin.math.PI
 import kotlin.math.floor
@@ -32,6 +33,7 @@ const val AVATAR_GRID_HEIGHT = 36
 
 /**
  * 60 FPS integer-scaled Jetpack Compose pixel-art companion face on pure OLED black `#000000`.
+ * Centered strictly at `(0, 0)` by default; gaze sliding only engages when `followFaceOnScreen` is ON.
  */
 @Composable
 fun PixelFaceCanvas(
@@ -47,10 +49,18 @@ fun PixelFaceCanvas(
     var animTimeMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(onFrameTick) {
-        while (true) {
-            withFrameMillis { frameMs ->
-                animTimeMs = frameMs
-                onFrameTick?.invoke(frameMs)
+        if (onFrameTick != null) {
+            while (true) {
+                withFrameMillis { frameMs ->
+                    animTimeMs = frameMs
+                    onFrameTick.invoke(frameMs)
+                }
+            }
+        } else {
+            while (true) {
+                withFrameMillis { frameMs ->
+                    animTimeMs = frameMs
+                }
             }
         }
     }
@@ -59,6 +69,8 @@ fun PixelFaceCanvas(
     val secondaryColor = Color(palette.secondaryArgb)
     val accentColor = Color(palette.accentArgb)
     val blushColor = Color(palette.blushArgb)
+    val sunglassesTint = Color(0xFF1A241A)
+    val batteryAlertColor = Color(0xFFFF4D5A)
     val glowColor = primaryColor.copy(alpha = 0.22f)
 
     Canvas(
@@ -99,15 +111,30 @@ fun PixelFaceCanvas(
             )
         }
 
+        val dimPrimary = if (resolvedState.expression == AvatarFaceExpression.LOW_BATTERY) {
+            primaryColor.copy(alpha = 0.55f)
+        } else {
+            primaryColor
+        }
+
         fun resolveCellColor(cell: Int): Color = when (cell) {
-            CELL_PRIMARY, CELL_PUPIL -> primaryColor
+            CELL_PRIMARY, CELL_PUPIL -> dimPrimary
             CELL_HIGHLIGHT -> secondaryColor
-            CELL_ACCENT -> if (resolvedState.expression == AvatarFaceExpression.GESTURE_HEART) blushColor else accentColor
+            CELL_ACCENT -> if (resolvedState.expression == AvatarFaceExpression.GESTURE_HEART ||
+                resolvedState.expression == AvatarFaceExpression.SHY_BLUSH
+            ) {
+                blushColor
+            } else {
+                accentColor
+            }
+            CELL_SHADED_LENS -> sunglassesTint
             else -> Color.Transparent
         }
 
-        // Subtle 1-pixel autonomous vertical breathing bob
-        val bobY = if (resolvedState.showStartleSpark) {
+        // Phase 5.1 Center Lock: keep bobY = 0 when followFaceOnScreen == false
+        val bobY = if (!resolvedState.followFaceOnScreen) {
+            0
+        } else if (resolvedState.showStartleSpark) {
             -1
         } else {
             val wave = sin(animTimeMs * (2.0 * PI / 3400.0))
@@ -119,39 +146,65 @@ fun PixelFaceCanvas(
                 resolvedState.expression == AvatarFaceExpression.LISTENING) &&
             !resolvedState.isSpeaking
 
-        val (defaultLeftEye, defaultRightEye) = PixelSprites.eyesForExpression(resolvedState.expression)
+        val glitchAnimPhase = ((animTimeMs / 180L) % 2L).toInt()
+        val drowsyAnimPhase = ((animTimeMs / 850L) % 4L).toInt()
+
+        val (defaultLeftEye, defaultRightEye) = PixelSprites.eyesForExpression(
+            expression = resolvedState.expression,
+            animPhase = glitchAnimPhase
+        )
         val leftEyeStamp = if (useCustom) customPack.leftEye else defaultLeftEye
         val rightEyeStamp = if (useCustom) customPack.rightEye else defaultRightEye
         val mouthStamp = if (useCustom) {
             customPack.mouth
         } else {
-            PixelSprites.mouthForState(resolvedState.expression, resolvedState.mouthShape)
+            PixelSprites.mouthForState(resolvedState.expression, resolvedState.mouthShape, drowsyAnimPhase)
         }
 
-        val baseLeftEyeX = 10 + resolvedState.eyeShiftGridX
-        val baseRightEyeX = 38 + resolvedState.eyeShiftGridX
-        val baseEyeY = 5 + resolvedState.eyeShiftGridY + bobY
+        val shiftX = if (resolvedState.followFaceOnScreen) resolvedState.eyeShiftGridX else 0
+        val shiftY = if (resolvedState.followFaceOnScreen) resolvedState.eyeShiftGridY else 0
+        val baseLeftEyeX = 10 + shiftX
+        val baseRightEyeX = 38 + shiftX
+        val baseEyeY = 5 + shiftY + bobY
 
-        // Render left & right 16x16 eye stamps with blinking eyelid compression + dynamic iris pupil
-        val blink = blinkProgress.coerceIn(0f, 1f)
+        // Draw Cool sunglasses bridge across nose (`x = 26..37, y = 7..8`)
+        if (resolvedState.expression == AvatarFaceExpression.COOL) {
+            for (bx in 26..37) {
+                drawGridPixel(bx, baseEyeY + 2, primaryColor, drawHalo = true)
+                drawGridPixel(bx, baseEyeY + 3, primaryColor, drawHalo = true)
+            }
+        }
+
+        // Render left & right 16x16 eye stamps with blinking compression & centered/tracked iris
+        val disableBlink = resolvedState.expression == AvatarFaceExpression.SLEEPY ||
+            resolvedState.expression == AvatarFaceExpression.COOL ||
+            resolvedState.expression == AvatarFaceExpression.GLITCH_ERROR
+        val blink = if (disableBlink) 0f else blinkProgress.coerceIn(0f, 1f)
+
         fun drawEye(stamp: PixelStamp16x16, anchorX: Int, anchorY: Int) {
             val hasDynamicPupil = stamp.cells.any { it == CELL_PUPIL }
             if (blink >= 0.82f) {
                 for (x in 1 until 15) {
-                    drawGridPixel(anchorX + x, anchorY + 8, primaryColor, drawHalo = true)
-                    drawGridPixel(anchorX + x, anchorY + 9, primaryColor, drawHalo = true)
+                    drawGridPixel(anchorX + x, anchorY + 8, dimPrimary, drawHalo = true)
+                    drawGridPixel(anchorX + x, anchorY + 9, dimPrimary, drawHalo = true)
                 }
                 return
             }
 
-            // Compute dark pupil core & catchlight center inside pupil-enabled eyes
-            val innerDx = (resolvedState.pupilShiftGridX - resolvedState.eyeShiftGridX).coerceIn(-2, 2)
-            val innerDy = (resolvedState.pupilShiftGridY - resolvedState.eyeShiftGridY).coerceIn(-2, 2)
+            val innerDx = if (resolvedState.followFaceOnScreen) {
+                (resolvedState.pupilShiftGridX - resolvedState.eyeShiftGridX).coerceIn(-2, 2)
+            } else {
+                0
+            }
+            val innerDy = if (resolvedState.followFaceOnScreen) {
+                (resolvedState.pupilShiftGridY - resolvedState.eyeShiftGridY).coerceIn(-2, 2)
+            } else {
+                0
+            }
             val pupilCx = 7 + innerDx
             val pupilCy = 7 + innerDy
 
             for (sy in 0 until PixelStamp16x16.GRID_DIM) {
-                // Compress vertical rows cleanly toward eye mid-row during natural blinks
                 val mappedY = if (blink > 0.05f) {
                     val mid = 7.5f
                     (mid + (sy - mid) * (1f - blink)).roundToInt()
@@ -169,11 +222,11 @@ fun PixelFaceCanvas(
                         val inDarkPupil = sx in (pupilCx - 1)..(pupilCx + 1) && sy in (pupilCy - 1)..(pupilCy + 1)
                         when {
                             inWhiteGlint -> drawGridPixel(gx, gy, secondaryColor, drawHalo = true)
-                            inDarkPupil -> Unit // Crisp OLED black iris cutout inside glowing eye
-                            else -> drawGridPixel(gx, gy, resolveCellColor(cell), drawHalo = true)
+                            inDarkPupil -> Unit
+                            else -> drawGridPixel(gx, gy, resolveCellColor(cell), drawHalo = cell != CELL_SHADED_LENS)
                         }
                     } else {
-                        drawGridPixel(gx, gy, resolveCellColor(cell), drawHalo = true)
+                        drawGridPixel(gx, gy, resolveCellColor(cell), drawHalo = cell != CELL_SHADED_LENS)
                     }
                 }
             }
@@ -182,9 +235,9 @@ fun PixelFaceCanvas(
         drawEye(leftEyeStamp, baseLeftEyeX, baseEyeY)
         drawEye(rightEyeStamp, baseRightEyeX, baseEyeY)
 
-        // Render centered 16x16 mouth stamp synced to voice RMS or expression
-        val mouthAnchorX = 24 + (resolvedState.eyeShiftGridX / 2)
-        val mouthAnchorY = 20 + (resolvedState.eyeShiftGridY / 2) + bobY
+        // Centered 16x16 mouth stamp
+        val mouthAnchorX = 24 + (shiftX / 2)
+        val mouthAnchorY = 20 + (shiftY / 2) + bobY
         for (sy in 0 until PixelStamp16x16.GRID_DIM) {
             for (sx in 0 until PixelStamp16x16.GRID_DIM) {
                 val cell = mouthStamp[sx, sy]
@@ -198,30 +251,27 @@ fun PixelFaceCanvas(
             }
         }
 
-        // Warm cheek blush ovals on HAPPY / HEART
+        // Cheek blush ovals on HAPPY / GESTURE_HEART / SHY_BLUSH
         if (resolvedState.showHeartBlush) {
             val blushY = 19 + bobY
-            for (dx in 0..3) {
-                drawGridPixel(7 + dx, blushY, blushColor.copy(alpha = 0.72f))
-                drawGridPixel(7 + dx, blushY + 1, blushColor.copy(alpha = 0.72f))
-                drawGridPixel(53 + dx, blushY, blushColor.copy(alpha = 0.72f))
-                drawGridPixel(53 + dx, blushY + 1, blushColor.copy(alpha = 0.72f))
+            val alpha = if (resolvedState.expression == AvatarFaceExpression.SHY_BLUSH) 0.92f else 0.72f
+            for (dx in 0..4) {
+                drawGridPixel(6 + dx, blushY, blushColor.copy(alpha = alpha))
+                drawGridPixel(6 + dx, blushY + 1, blushColor.copy(alpha = alpha))
+                drawGridPixel(53 + dx, blushY, blushColor.copy(alpha = alpha))
+                drawGridPixel(53 + dx, blushY + 1, blushColor.copy(alpha = alpha))
             }
         }
 
-        // Sparkle stars on HAPPY / THUMBS_UP / OK gestures
+        // Sparkle stars on HAPPY / THUMBS_UP / STARSTRUCK
         if (resolvedState.showSparkleOverlay) {
             val phaseOn = ((animTimeMs / 280L) % 2L) == 0L
             val sx = if (phaseOn) 57 else 5
             val sy = if (phaseOn) 4 else 6
-            drawGridPixel(sx, sy - 1, secondaryColor, drawHalo = true)
-            drawGridPixel(sx, sy + 1, secondaryColor, drawHalo = true)
-            drawGridPixel(sx - 1, sy, secondaryColor, drawHalo = true)
-            drawGridPixel(sx + 1, sy, secondaryColor, drawHalo = true)
-            drawGridPixel(sx, sy, primaryColor, drawHalo = true)
+            drawSparkleCross(sx, sy, primaryColor, secondaryColor, ::drawGridPixel)
         }
 
-        // Tiny `!` pixel alert spark on sudden startled appearance
+        // `!` pixel spark on startle jump
         if (resolvedState.showStartleSpark) {
             drawGridPixel(57, 2, secondaryColor, drawHalo = true)
             drawGridPixel(57, 3, secondaryColor, drawHalo = true)
@@ -229,7 +279,31 @@ fun PixelFaceCanvas(
             drawGridPixel(57, 6, primaryColor, drawHalo = true)
         }
 
-        // Floating `Zzz` particles when asleep (away >= 20s or SLEEPY)
+        // `?` pixel spark on CURIOUS
+        if (resolvedState.showQuestionSpark) {
+            drawQuestionMarkGlyph(56, 2, primaryColor, secondaryColor, ::drawGridPixel)
+        }
+
+        // Blinking Low-Battery pixel icon in upper-right when <= 20% unplugged
+        if (resolvedState.showLowBatteryIcon) {
+            val blinkOn = ((animTimeMs / 450L) % 2L) == 0L
+            drawBatteryLowGlyph(55, 2, if (blinkOn) batteryAlertColor else batteryAlertColor.copy(alpha = 0.35f), ::drawGridPixel)
+        }
+
+        // Bright Charging lightning bolt icon in upper-right
+        if (resolvedState.showChargingBolt) {
+            drawChargingBoltGlyph(56, 2, primaryColor, secondaryColor, ::drawGridPixel)
+        }
+
+        // Subtle glitch scan-bars when GLITCH_ERROR
+        if (resolvedState.showGlitchEffect) {
+            val yBar = if (glitchAnimPhase == 0) 3 else 17
+            for (gx in 12..50 step 3) {
+                drawGridPixel(gx, yBar, accentColor.copy(alpha = 0.85f), false)
+            }
+        }
+
+        // Floating `Zzz` particles when asleep (away >= 20s)
         if (resolvedState.showZzzParticles) {
             val floatStep = ((animTimeMs / 450L) % 4L).toInt()
             drawMiniZGlyph(53 + (floatStep / 2), 6 - floatStep, primaryColor, ::drawGridPixel)
@@ -251,13 +325,77 @@ fun PixelFaceCanvas(
     }
 }
 
+private fun drawSparkleCross(
+    sx: Int,
+    sy: Int,
+    primaryColor: Color,
+    secondaryColor: Color,
+    drawPixel: (Int, Int, Color, Boolean) -> Unit
+) {
+    drawPixel(sx, sy - 1, secondaryColor, true)
+    drawPixel(sx, sy + 1, secondaryColor, true)
+    drawPixel(sx - 1, sy, secondaryColor, true)
+    drawPixel(sx + 1, sy, secondaryColor, true)
+    drawPixel(sx, sy, primaryColor, true)
+}
+
+private fun drawQuestionMarkGlyph(
+    x: Int,
+    y: Int,
+    primaryColor: Color,
+    secondaryColor: Color,
+    drawPixel: (Int, Int, Color, Boolean) -> Unit
+) {
+    drawPixel(x + 1, y, secondaryColor, true)
+    drawPixel(x + 2, y, secondaryColor, true)
+    drawPixel(x + 3, y + 1, secondaryColor, true)
+    drawPixel(x + 2, y + 2, primaryColor, true)
+    drawPixel(x + 2, y + 4, primaryColor, true)
+}
+
+private fun drawBatteryLowGlyph(
+    x: Int,
+    y: Int,
+    alertColor: Color,
+    drawPixel: (Int, Int, Color, Boolean) -> Unit
+) {
+    // 7x4 pixel low-battery outline + 1 red charge bar
+    for (bx in 0..5) {
+        drawPixel(x + bx, y, alertColor, true)
+        drawPixel(x + bx, y + 3, alertColor, true)
+    }
+    drawPixel(x, y + 1, alertColor, true)
+    drawPixel(x, y + 2, alertColor, true)
+    drawPixel(x + 5, y + 1, alertColor, true)
+    drawPixel(x + 5, y + 2, alertColor, true)
+    drawPixel(x + 6, y + 1, alertColor, true)
+    drawPixel(x + 6, y + 2, alertColor, true)
+    drawPixel(x + 1, y + 1, alertColor, true)
+    drawPixel(x + 1, y + 2, alertColor, true)
+}
+
+private fun drawChargingBoltGlyph(
+    x: Int,
+    y: Int,
+    primaryColor: Color,
+    secondaryColor: Color,
+    drawPixel: (Int, Int, Color, Boolean) -> Unit
+) {
+    drawPixel(x + 2, y, secondaryColor, true)
+    drawPixel(x + 1, y + 1, secondaryColor, true)
+    drawPixel(x + 1, y + 2, primaryColor, true)
+    drawPixel(x + 2, y + 2, secondaryColor, true)
+    drawPixel(x + 3, y + 2, primaryColor, true)
+    drawPixel(x + 2, y + 3, primaryColor, true)
+    drawPixel(x + 1, y + 4, secondaryColor, true)
+}
+
 private fun drawMiniZGlyph(
     x: Int,
     y: Int,
     color: Color,
     drawPixel: (Int, Int, Color, Boolean) -> Unit
 ) {
-    // 3x3 pixel Z glyph
     drawPixel(x, y, color, false)
     drawPixel(x + 1, y, color, false)
     drawPixel(x + 2, y, color, false)

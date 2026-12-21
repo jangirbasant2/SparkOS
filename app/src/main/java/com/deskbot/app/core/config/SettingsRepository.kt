@@ -23,6 +23,7 @@ interface SettingsRepository {
     fun setDisplayMode(mode: DisplayMode)
     fun setAvatarPalette(palette: AvatarPalette)
     fun setRetroPixelGridEffect(enabled: Boolean)
+    fun setFollowFaceOnScreen(enabled: Boolean)
 
     fun setShowCameraOverlay(enabled: Boolean)
     fun setShowMotorTelemetry(enabled: Boolean)
@@ -82,6 +83,11 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     override fun setRetroPixelGridEffect(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_RETRO_PIXEL_GRID, enabled) }
         _settings.update { it.copy(retroPixelGridEffect = enabled) }
+    }
+
+    override fun setFollowFaceOnScreen(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_FOLLOW_FACE_ON_SCREEN, enabled) }
+        _settings.update { it.copy(followFaceOnScreen = enabled) }
     }
 
     override fun setShowCameraOverlay(enabled: Boolean) {
@@ -204,6 +210,7 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
             displayMode = displayMode,
             avatarPalette = palette,
             retroPixelGridEffect = prefs.getBoolean(KEY_RETRO_PIXEL_GRID, true),
+            followFaceOnScreen = prefs.getBoolean(KEY_FOLLOW_FACE_ON_SCREEN, false),
             showCameraOverlay = displayMode == DisplayMode.CAMERA_DEBUG,
             showMotorTelemetry = prefs.getBoolean(KEY_SHOW_MOTOR_TELEMETRY, true),
             showFaceContours = prefs.getBoolean(KEY_SHOW_FACE_CONTOURS, true),
@@ -262,6 +269,7 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         private const val KEY_DISPLAY_MODE = "display_mode"
         private const val KEY_AVATAR_PALETTE = "avatar_palette"
         private const val KEY_RETRO_PIXEL_GRID = "retro_pixel_grid_effect"
+        private const val KEY_FOLLOW_FACE_ON_SCREEN = "follow_face_on_screen"
         private const val KEY_SHOW_CAMERA_OVERLAY = "show_camera_overlay"
         private const val KEY_SHOW_MOTOR_TELEMETRY = "show_motor_telemetry"
         private const val KEY_SHOW_FACE_CONTOURS = "show_face_contours"

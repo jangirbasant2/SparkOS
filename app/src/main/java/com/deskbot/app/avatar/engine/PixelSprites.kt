@@ -5,6 +5,7 @@ import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_EMPTY
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_HIGHLIGHT
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PRIMARY
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PUPIL
+import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_SHADED_LENS
 
 /**
  * Handcrafted 16x16 pixel-art eye and mouth stamp library for the 64x36 companion grid.
@@ -13,8 +14,9 @@ import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PUPIL
  * - `.` = empty (`0`)
  * - `#` = primary palette color (`1`)
  * - `W` = white highlight/catchlight (`2`)
- * - `A` = accent tint (`3`: heart fill / blush / sparkle)
- * - `P` = dynamic pupil anchor slot (`4`: moves smoothly with gazeX/gazeY)
+ * - `A` = accent tint (`3`: blush / tongue / glint)
+ * - `P` = dynamic pupil anchor slot (`4`)
+ * - `S` = dark shaded lens tint (`5` for COOL sunglasses)
  */
 object PixelSprites {
 
@@ -30,6 +32,7 @@ object PixelSprites {
                         'W' -> CELL_HIGHLIGHT
                         'A' -> CELL_ACCENT
                         'P' -> CELL_PUPIL
+                        'S' -> CELL_SHADED_LENS
                         else -> CELL_EMPTY
                     }
                 )
@@ -38,7 +41,8 @@ object PixelSprites {
         return PixelStamp16x16(cells)
     }
 
-    // ---- Standard Open Robot Eye (16x16) with gaze-driven white catchlights ----
+    // ---- Existing Expressive Eyes ----
+
     val eyeIdle: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -60,7 +64,6 @@ object PixelSprites {
         )
     )
 
-    // Wide surprised eye
     val eyeSurprised: PixelStamp16x16 = parse16x16(
         listOf(
             "..############..",
@@ -82,7 +85,6 @@ object PixelSprites {
         )
     )
 
-    // Softened empathetic calm eye
     val eyeEmpathetic: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -104,7 +106,6 @@ object PixelSprites {
         )
     )
 
-    // Happy cheerful curved `^` eye
     val eyeHappy: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -126,7 +127,6 @@ object PixelSprites {
         )
     )
 
-    // Playful squinty eye (left open smirk, right wink)
     val eyePlayfulOpen: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -169,7 +169,6 @@ object PixelSprites {
         )
     )
 
-    // Focused / Thinking narrowed visor eye
     val eyeFocused: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -191,7 +190,6 @@ object PixelSprites {
         )
     )
 
-    // Attentive wider Listening eye
     val eyeListening: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -213,7 +211,6 @@ object PixelSprites {
         )
     )
 
-    // Relaxed closed Sleepy U-arc eye
     val eyeSleepy: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -235,7 +232,6 @@ object PixelSprites {
         )
     )
 
-    // Heart gesture eyes (bright glowing heart fill with crisp highlight glint)
     val eyeHeart: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -257,7 +253,6 @@ object PixelSprites {
         )
     )
 
-    // Cross gesture eyes (`X X`)
     val eyeCross: PixelStamp16x16 = parse16x16(
         listOf(
             "................",
@@ -279,7 +274,205 @@ object PixelSprites {
         )
     )
 
-    // ---- 16x16 Mouth Stamps (active mouth drawn in middle/lower portion of box) ----
+    // ---- 10 New Phase 5.1 Pixel Eyes ----
+
+    // 1. CURIOUS: raised arched left brow + alert eye vs lower quizzical right eye
+    val eyeCuriousRaised: PixelStamp16x16 = parse16x16(
+        listOf(
+            "...########.....",
+            "..##########....",
+            "................",
+            "..############..",
+            ".##############.",
+            "#####WWPPPP#####",
+            "####PPPPPPPP####",
+            "####PPPPPPPP####",
+            "####PPPPPPPP####",
+            "#####PPPPPP#####",
+            "################",
+            ".##############.",
+            "..############..",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val eyeCuriousSquint: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "...##########...",
+            "..############..",
+            ".####WWPPPP####.",
+            ".####PPPPPP####.",
+            "..############..",
+            "...##########...",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // 2. STARSTRUCK: bold glowing 4/5-point pixel star
+    val eyeStarstruck: PixelStamp16x16 = parse16x16(
+        listOf(
+            ".......##.......",
+            ".......##.......",
+            "......####......",
+            "......####......",
+            ".##############.",
+            "..############..",
+            "...###WWWW###...",
+            "....#WW####.....",
+            "....########....",
+            "...#####.####...",
+            "..####....####..",
+            ".###........###.",
+            ".#............#.",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // 3. COOL: Sleek pixel sunglasses frame + dark shaded lens + white diagonal glint
+    val eyeCoolShadesLeft: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "################",
+            "################",
+            "##WWSSSSSSSSSS##",
+            "##WWWSSSSSSSSS##",
+            "##SWWWSSSSSSSS##",
+            "##SSWWWSSSSSSS##",
+            ".##SSWWSSSSSS##.",
+            ".##SSSSSSSSSS##.",
+            "..##SSSSSSSS##..",
+            "...##########...",
+            "....########....",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // 4. GRUMPY: Angled furrowed brow (\ on left eye, mirrored / on right eye)
+    val eyeGrumpyLeft: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "###.............",
+            "######..........",
+            ".########.......",
+            ".###########....",
+            "..#############.",
+            "...###WWPPPP###.",
+            "...####PPPPPP##.",
+            "...############.",
+            "....##########..",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // 5. DROWSY: Heavy half-lidded tired eye
+    val eyeDrowsyHalf: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "################",
+            ".##############.",
+            ".####PPPPPP####.",
+            "..###PPPPPP###..",
+            "...##########...",
+            "....########....",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // 6. LOW_BATTERY: Dimmed droopy lower-lidded tired eyes
+    val eyeLowBattery: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "..############..",
+            ".##############.",
+            "..####PPPP####..",
+            "...##########...",
+            "....########....",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // 7. GLITCH_ERROR: `@ @` / alternating glitch bars rendered cleanly on pixel grid
+    val eyeGlitchAt: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "...##########...",
+            "..############..",
+            ".###........###.",
+            ".##...####...##.",
+            ".##..######..##.",
+            ".##..##..##..##.",
+            ".##..##..##..##.",
+            ".##..#######.##.",
+            ".###..#####.###.",
+            "..###.......##..",
+            "...##########...",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val eyeGlitchBars: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            ".#############..",
+            "................",
+            "...############.",
+            ".###WW####......",
+            "....##########..",
+            "..####..........",
+            ".....#########..",
+            ".##########.....",
+            "....##########..",
+            "................",
+            "..###########...",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    // ---- Mouth Stamps (16x16 centered at bottom face) ----
 
     val mouthClosedIdle: PixelStamp16x16 = parse16x16(
         listOf(
@@ -313,6 +506,48 @@ object PixelSprites {
             "..############..",
             "...##########...",
             "....########....",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthStarstruckGrin: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            ".##############.",
+            ".##WWWWWWWWWW##.",
+            "..############..",
+            "...##########...",
+            "....##AAAA##....",
+            ".....######.....",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthCuriousTilted: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "........#####...",
+            ".......##...##..",
+            ".......##...##..",
+            "........#####...",
+            "................",
             "................",
             "................",
             "................",
@@ -395,6 +630,48 @@ object PixelSprites {
             "................",
             "...##########...",
             "...##########...",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthGrumpyStern: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "....########....",
+            "...##########...",
+            "..###......###..",
+            ".###........###.",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthGlitchZigzag: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "..##....##..##..",
+            ".####..####.###.",
+            "....####..###...",
             "................",
             "................",
             "................",
@@ -517,7 +794,10 @@ object PixelSprites {
     val defaultCustomEyeRight: PixelStamp16x16 = eyeIdle
     val defaultCustomMouth: PixelStamp16x16 = mouthClosedIdle
 
-    fun eyesForExpression(expression: AvatarFaceExpression): Pair<PixelStamp16x16, PixelStamp16x16> {
+    fun eyesForExpression(
+        expression: AvatarFaceExpression,
+        animPhase: Int = 0
+    ): Pair<PixelStamp16x16, PixelStamp16x16> {
         return when (expression) {
             AvatarFaceExpression.IDLE -> eyeIdle to eyeIdle
             AvatarFaceExpression.HAPPY -> eyeHappy to eyeHappy
@@ -530,10 +810,28 @@ object PixelSprites {
             AvatarFaceExpression.GESTURE_HEART -> eyeHeart to eyeHeart
             AvatarFaceExpression.GESTURE_SPARKLE -> eyeHappy to eyePlayfulWink
             AvatarFaceExpression.GESTURE_CROSS -> eyeCross to eyeCross
+            AvatarFaceExpression.CURIOUS -> eyeCuriousRaised to eyeCuriousSquint
+            AvatarFaceExpression.STARSTRUCK -> eyeStarstruck to eyeStarstruck
+            AvatarFaceExpression.COOL -> eyeCoolShadesLeft to eyeCoolShadesLeft
+            AvatarFaceExpression.SHY_BLUSH -> eyeHappy to eyeHappy
+            AvatarFaceExpression.WINK -> eyeIdle to eyePlayfulWink
+            AvatarFaceExpression.GRUMPY -> eyeGrumpyLeft to eyeGrumpyLeft.mirroredHorizontally()
+            AvatarFaceExpression.DROWSY -> eyeDrowsyHalf to eyeDrowsyHalf
+            AvatarFaceExpression.LOW_BATTERY -> eyeLowBattery to eyeLowBattery
+            AvatarFaceExpression.CHARGING -> eyeSurprised to eyeSurprised
+            AvatarFaceExpression.GLITCH_ERROR -> if (animPhase % 2 == 0) {
+                eyeGlitchAt to eyeGlitchAt
+            } else {
+                eyeGlitchBars to eyeGlitchBars.mirroredHorizontally()
+            }
         }
     }
 
-    fun mouthForState(expression: AvatarFaceExpression, mouthShape: MouthShape): PixelStamp16x16 {
+    fun mouthForState(
+        expression: AvatarFaceExpression,
+        mouthShape: MouthShape,
+        animPhase: Int = 0
+    ): PixelStamp16x16 {
         return when (mouthShape) {
             MouthShape.SMALL_OVAL -> mouthSmallOval
             MouthShape.MEDIUM_OPEN -> mouthMediumOpen
@@ -542,12 +840,22 @@ object PixelSprites {
             MouthShape.CLOSED -> when (expression) {
                 AvatarFaceExpression.HAPPY,
                 AvatarFaceExpression.GESTURE_HEART,
-                AvatarFaceExpression.GESTURE_SPARKLE -> mouthHappySmile
+                AvatarFaceExpression.GESTURE_SPARKLE,
+                AvatarFaceExpression.SHY_BLUSH,
+                AvatarFaceExpression.WINK,
+                AvatarFaceExpression.CHARGING -> mouthHappySmile
+                AvatarFaceExpression.STARSTRUCK -> mouthStarstruckGrin
+                AvatarFaceExpression.CURIOUS -> mouthCuriousTilted
+                AvatarFaceExpression.COOL,
+                AvatarFaceExpression.PLAYFUL -> mouthPlayfulSmirk
                 AvatarFaceExpression.EMPATHETIC -> mouthEmpathetic
                 AvatarFaceExpression.SURPRISED,
                 AvatarFaceExpression.GESTURE_CROSS -> mouthSurprisedO
-                AvatarFaceExpression.PLAYFUL -> mouthPlayfulSmirk
+                AvatarFaceExpression.GRUMPY -> mouthGrumpyStern
                 AvatarFaceExpression.FOCUSED -> mouthFocusedLine
+                AvatarFaceExpression.DROWSY -> if (animPhase % 4 == 3) mouthMediumOpen else mouthSleepyFlat
+                AvatarFaceExpression.LOW_BATTERY -> mouthGrumpyStern
+                AvatarFaceExpression.GLITCH_ERROR -> mouthGlitchZigzag
                 AvatarFaceExpression.SLEEPY -> mouthSleepyFlat
                 AvatarFaceExpression.IDLE,
                 AvatarFaceExpression.LISTENING -> mouthClosedIdle

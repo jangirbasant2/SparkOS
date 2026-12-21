@@ -16,10 +16,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.Calendar
+import java.util.Locale
 
 /**
- * Live Phase 5 controller unifying [AvatarController] backward compatibility with the
- * 64x36 animated pixel-art companion face, gaze tracking, lip-sync, social mood, and Studio overrides.
+ * Live Phase 5.1 controller unifying [AvatarController] backward compatibility with the
+ * center-locked 64x36 animated pixel-art face, 22 catalog expressions, timed system reactions,
+ * battery alerts, voice lip-sync, and Studio/Guide test previews.
  */
 class DeskBotAvatarController : AvatarController {
 
@@ -34,15 +37,32 @@ class DeskBotAvatarController : AvatarController {
 
     private var lastStepMs: Long = 0L
     private var lastDiagLogMs: Long = 0L
-    private var lastLoggedExpr: AvatarFaceExpression? = null
+    private var lastLoggedSpecId: String? = null
+
     private var voiceOverrideExpression: AvatarFaceExpression? = null
+    private var voiceOverrideSpeakingPreview: Boolean = false
     private var voiceOverrideUntilMs: Long = 0L
     private var studioPreviewExpression: AvatarFaceExpression? = null
 
+    // Timed event windows
+    private var glitchErrorUntilMs: Long = 0L
+    private var chargingCelebrationUntilMs: Long = 0L
+    private var coolFeedbackUntilMs: Long = 0L
+    private var unknownGestureUntilMs: Long = 0L
+    private var postHeartShyUntilMs: Long = 0L
+    private var reunionStarstruckUntilMs: Long = 0L
+    private var proactiveWinkUntilMs: Long = 0L
+
     private var absentSinceMs: Long = 0L
+    private var lastKnownAbsenceMs: Long = 0L
     private var lastSuddenEventAtMs: Long = 0L
     private var lastSuddenMood: CompanionMood? = null
     private var prevSocialEvent: String? = null
+    private var prevWasHeartGesture: Boolean = false
+
+    private var followFaceOnScreen: Boolean = false
+    private var batteryPercent: Int = 100
+    private var isCharging: Boolean = false
 
     private var latestVision: VisionResult = VisionResult()
     private var latestSocial: SocialStateSnapshot = SocialStateSnapshot()
@@ -66,27 +86,68 @@ class DeskBotAvatarController : AvatarController {
         _avatarState.update { it.copy(isSpeaking = speaking) }
     }
 
-    /**
-     * Triggered by Gemini Live voice tool `set_avatar_expression`. Auto-expires cleanly.
-     */
     fun setVoiceExpressionOverride(
         expression: AvatarFaceExpression?,
         durationMs: Long = DEFAULT_VOICE_OVERRIDE_MS,
+        speakingPreview: Boolean = false,
         nowMs: Long = SystemClock.uptimeMillis()
     ) {
         synchronized(lock) {
             voiceOverrideExpression = expression
+            voiceOverrideSpeakingPreview = speakingPreview && expression != null
             voiceOverrideUntilMs = if (expression != null) nowMs + durationMs else 0L
         }
-        Log.i(TAG, "Voice avatar expression override=${expression?.name ?: "CLEARED"}")
+        Log.i(TAG, "Avatar expression override=${expression?.name ?: "CLEARED"} durationMs=$durationMs")
     }
 
-    /**
-     * Triggered by Pixel Studio Expression Tester (null = auto live sensors).
-     */
+    fun triggerGuidePreview(
+        spec: AvatarExpressionSpec,
+        durationMs: Long = 3_000L,
+        nowMs: Long = SystemClock.uptimeMillis()
+    ) {
+        setVoiceExpressionOverride(
+            expression = spec.expression,
+            durationMs = durationMs,
+            speakingPreview = spec.isSpeakingPreview,
+            nowMs = nowMs
+        )
+        stepAnimationFrame(nowMs)
+    }
+
     fun setStudioPreviewExpression(expression: AvatarFaceExpression?) {
         synchronized(lock) {
             studioPreviewExpression = expression
+        }
+    }
+
+    fun triggerChargingCelebration(nowMs: Long = SystemClock.uptimeMillis()) {
+        synchronized(lock) {
+            chargingCelebrationUntilMs = nowMs + CHARGING_EVENT_MS
+        }
+    }
+
+    fun triggerGlitchError(nowMs: Long = SystemClock.uptimeMillis()) {
+        synchronized(lock) {
+            glitchErrorUntilMs = nowMs + GLITCH_EVENT_MS
+        }
+    }
+
+    fun triggerCoolFeedback(nowMs: Long = SystemClock.uptimeMillis()) {
+        synchronized(lock) {
+            coolFeedbackUntilMs = nowMs + COOL_EVENT_MS
+        }
+    }
+
+    fun triggerUnknownGesturePrompt(nowMs: Long = SystemClock.uptimeMillis()) {
+        synchronized(lock) {
+            unknownGestureUntilMs = nowMs + UNKNOWN_GESTURE_HOLD_MS
+        }
+    }
+
+    fun updateBatteryStatus(percent: Int, charging: Boolean) {
+        synchronized(lock) {
+            batteryPercent = percent.coerceIn(0, 100)
+            isCharging = charging
         }
     }
 
@@ -95,13 +156,21 @@ class DeskBotAvatarController : AvatarController {
         socialState: SocialStateSnapshot,
         voiceState: VoiceState,
         voiceLive: VoiceLiveSnapshot,
+        followFace: Boolean = followFaceOnScreen,
         nowMs: Long = SystemClock.uptimeMillis()
     ) {
         synchronized(lock) {
+            followFaceOnScreen = followFace
             latestVision = visionResult
             latestSocial = socialState
             latestVoiceState = voiceState
             latestVoiceLive = voiceLive
+
+            val isHeartNow = visionResult.telemetry.activeGesture?.label?.equals("HEART", ignoreCase = true) == true
+            if (prevWasHeartGesture && !isHeartNow) {
+                postHeartShyUntilMs = nowMs + POST_HEART_SHY_MS
+            }
+            prevWasHeartGesture = isHeartNow
 
             val prevAbsent = absentSinceMs > 0L
             val currentlyAbsent = !visionResult.telemetry.hasActiveTarget &&
@@ -110,21 +179,32 @@ class DeskBotAvatarController : AvatarController {
                     socialState.presenceState == PresenceState.AWAY_QUIET)
             if (currentlyAbsent) {
                 if (!prevAbsent) absentSinceMs = nowMs
+                lastKnownAbsenceMs = (nowMs - absentSinceMs).coerceAtLeast(0L)
             } else {
                 absentSinceMs = 0L
             }
 
-            if (socialState.lastEventType == "SUDDEN_APPEARANCE" && prevSocialEvent != "SUDDEN_APPEARANCE") {
-                lastSuddenEventAtMs = nowMs
-                lastSuddenMood = CompanionMood.HAPPY_SURPRISED
+            if (socialState.lastEventType != prevSocialEvent) {
+                when (socialState.lastEventType) {
+                    "SUDDEN_APPEARANCE" -> {
+                        lastSuddenEventAtMs = nowMs
+                        lastSuddenMood = CompanionMood.HAPPY_SURPRISED
+                    }
+                    "USER_RETURNED" -> {
+                        if (lastKnownAbsenceMs >= REUNION_STARSTRUCK_MIN_ABSENCE_MS) {
+                            reunionStarstruckUntilMs = nowMs + REUNION_STARSTRUCK_DURATION_MS
+                        }
+                        lastKnownAbsenceMs = 0L
+                    }
+                    "PROACTIVE_CHECKIN" -> {
+                        proactiveWinkUntilMs = nowMs + PROACTIVE_WINK_MS
+                    }
+                }
             }
             prevSocialEvent = socialState.lastEventType
         }
     }
 
-    /**
-     * Advances animation step cleanly from Compose's 60 FPS frame clock.
-     */
     fun stepAnimationFrame(nowMs: Long) {
         val stateSnapshot: AvatarResolvedState
         val legacyBlink: Float
@@ -141,18 +221,35 @@ class DeskBotAvatarController : AvatarController {
 
             if (voiceOverrideExpression != null && nowMs > voiceOverrideUntilMs) {
                 voiceOverrideExpression = null
+                voiceOverrideSpeakingPreview = false
                 voiceOverrideUntilMs = 0L
             }
 
-            val targetX = if (latestVision.telemetry.hasActiveTarget) latestVision.telemetry.offsetX else 0f
-            val targetY = if (latestVision.telemetry.hasActiveTarget) latestVision.telemetry.offsetY else 0f
-            val (gx, gy) = gazeInterpolator.stepGaze(targetX, targetY, dtSec)
+            val targetX = if (followFaceOnScreen && latestVision.telemetry.hasActiveTarget) {
+                latestVision.telemetry.offsetX
+            } else {
+                0f
+            }
+            val targetY = if (followFaceOnScreen && latestVision.telemetry.hasActiveTarget) {
+                latestVision.telemetry.offsetY
+            } else {
+                0f
+            }
+            val (gx, gy) = if (followFaceOnScreen) {
+                gazeInterpolator.stepGaze(targetX, targetY, dtSec)
+            } else {
+                gazeInterpolator.stepGaze(0f, 0f, 1f)
+                0f to 0f
+            }
             legacyBlink = gazeInterpolator.stepBlink(nowMs, nowMs / 17L)
 
             val absenceMs = if (absentSinceMs > 0L) (nowMs - absentSinceMs).coerceAtLeast(0L) else 0L
             val activeOverride = studioPreviewExpression ?: voiceOverrideExpression
+            val cal = Calendar.getInstance()
+
             val inputs = AvatarSensorInputs(
                 nowMs = nowMs,
+                followFaceOnScreen = followFaceOnScreen,
                 hasActiveTarget = latestVision.telemetry.hasActiveTarget,
                 targetOffsetX = gx,
                 targetOffsetY = gy,
@@ -167,28 +264,41 @@ class DeskBotAvatarController : AvatarController {
                 ttsAudioLevel = latestVoiceLive.audioLevel,
                 micAudioLevel = latestVoiceLive.micAudioLevel,
                 isExecutingToolOrGesture = latestVoiceLive.isWaitingForGestureAnswer,
-                overrideExpression = activeOverride
+                isUnknownGestureRecent = nowMs <= unknownGestureUntilMs,
+                isPostHeartShyActive = nowMs <= postHeartShyUntilMs,
+                isCoolFeedbackActive = nowMs <= coolFeedbackUntilMs,
+                isChargingCelebrationActive = nowMs <= chargingCelebrationUntilMs,
+                isGlitchErrorActive = nowMs <= glitchErrorUntilMs,
+                isReunionStarstruckActive = nowMs <= reunionStarstruckUntilMs,
+                isProactiveWinkActive = nowMs <= proactiveWinkUntilMs,
+                batteryPercent = batteryPercent,
+                isCharging = isCharging,
+                localHourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                localMinuteOfDay = cal.get(Calendar.MINUTE),
+                overrideExpression = activeOverride,
+                overrideSpeakingPreview = voiceOverrideSpeakingPreview && studioPreviewExpression == null
             )
+
             stateSnapshot = AvatarStateResolver.resolve(inputs, gx, gy)
             speakingNow = stateSnapshot.isSpeaking
             legacyEmotion = mapLegacyEmotion(stateSnapshot.expression)
 
             _avatarState.value = AvatarState(
-                gazeX = gx,
-                gazeY = gy,
+                gazeX = stateSnapshot.gazeX,
+                gazeY = stateSnapshot.gazeY,
                 emotion = legacyEmotion,
                 isSpeaking = speakingNow,
                 blinkProgress = legacyBlink
             )
             _resolvedState.value = stateSnapshot
 
-            if (stateSnapshot.expression != lastLoggedExpr || (nowMs - lastDiagLogMs) >= DIAG_LOG_INTERVAL_MS) {
-                lastLoggedExpr = stateSnapshot.expression
+            if (stateSnapshot.activeSpecId != lastLoggedSpecId || (nowMs - lastDiagLogMs) >= DIAG_LOG_INTERVAL_MS) {
+                lastLoggedSpecId = stateSnapshot.activeSpecId
                 lastDiagLogMs = nowMs
                 runCatching {
                     Log.i(
                         TAG,
-                        "expr=${stateSnapshot.expression.name} gaze=(${String.format(java.util.Locale.US, "%+.2f", gx)},${String.format(java.util.Locale.US, "%+.2f", gy)}) mouth=${stateSnapshot.mouthShape.name} speaking=$speakingNow target=${latestVision.telemetry.hasActiveTarget}"
+                        "face=${stateSnapshot.activeSpecId} follow=$followFaceOnScreen gaze=(${String.format(Locale.US, "%+.2f", stateSnapshot.gazeX)},${String.format(Locale.US, "%+.2f", stateSnapshot.gazeY)}) mouth=${stateSnapshot.mouthShape.name} reason=\"${stateSnapshot.activeReason}\""
                     )
                 }
             }
@@ -198,14 +308,24 @@ class DeskBotAvatarController : AvatarController {
     private fun mapLegacyEmotion(expr: AvatarFaceExpression): AvatarEmotion = when (expr) {
         AvatarFaceExpression.HAPPY,
         AvatarFaceExpression.GESTURE_HEART,
-        AvatarFaceExpression.GESTURE_SPARKLE -> AvatarEmotion.HAPPY
+        AvatarFaceExpression.GESTURE_SPARKLE,
+        AvatarFaceExpression.STARSTRUCK,
+        AvatarFaceExpression.SHY_BLUSH,
+        AvatarFaceExpression.WINK,
+        AvatarFaceExpression.CHARGING -> AvatarEmotion.HAPPY
         AvatarFaceExpression.EMPATHETIC,
         AvatarFaceExpression.SURPRISED,
-        AvatarFaceExpression.PLAYFUL -> AvatarEmotion.CURIOUS
+        AvatarFaceExpression.PLAYFUL,
+        AvatarFaceExpression.CURIOUS,
+        AvatarFaceExpression.COOL -> AvatarEmotion.CURIOUS
         AvatarFaceExpression.FOCUSED,
-        AvatarFaceExpression.GESTURE_CROSS -> AvatarEmotion.THINKING
+        AvatarFaceExpression.GESTURE_CROSS,
+        AvatarFaceExpression.GRUMPY,
+        AvatarFaceExpression.GLITCH_ERROR -> AvatarEmotion.THINKING
         AvatarFaceExpression.LISTENING -> AvatarEmotion.LISTENING
-        AvatarFaceExpression.SLEEPY -> AvatarEmotion.SLEEPY
+        AvatarFaceExpression.SLEEPY,
+        AvatarFaceExpression.DROWSY -> AvatarEmotion.SLEEPY
+        AvatarFaceExpression.LOW_BATTERY -> AvatarEmotion.LOW_BATTERY
         AvatarFaceExpression.IDLE -> AvatarEmotion.NEUTRAL
     }
 
@@ -213,5 +333,13 @@ class DeskBotAvatarController : AvatarController {
         private const val TAG = "DeskBotAvatar"
         private const val DEFAULT_VOICE_OVERRIDE_MS = 7_500L
         private const val DIAG_LOG_INTERVAL_MS = 3_000L
+        private const val CHARGING_EVENT_MS = 4_000L
+        private const val GLITCH_EVENT_MS = 2_500L
+        private const val COOL_EVENT_MS = 3_000L
+        private const val UNKNOWN_GESTURE_HOLD_MS = 3_000L
+        private const val POST_HEART_SHY_MS = 2_500L
+        private const val REUNION_STARSTRUCK_MIN_ABSENCE_MS = 15L * 60_000L
+        private const val REUNION_STARSTRUCK_DURATION_MS = 4_000L
+        private const val PROACTIVE_WINK_MS = 3_000L
     }
 }

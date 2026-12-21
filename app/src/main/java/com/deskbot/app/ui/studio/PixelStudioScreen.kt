@@ -89,6 +89,16 @@ private enum class StudioPreviewPreset(
     HEART("HEART", AvatarFaceExpression.GESTURE_HEART),
     SPARKLE("THUMBS UP", AvatarFaceExpression.GESTURE_SPARKLE),
     CROSS("CROSS", AvatarFaceExpression.GESTURE_CROSS),
+    CURIOUS("CURIOUS", AvatarFaceExpression.CURIOUS),
+    STARSTRUCK("STARSTRUCK", AvatarFaceExpression.STARSTRUCK),
+    COOL("COOL", AvatarFaceExpression.COOL),
+    SHY_BLUSH("SHY BLUSH", AvatarFaceExpression.SHY_BLUSH),
+    WINK("WINK", AvatarFaceExpression.WINK),
+    GRUMPY("GRUMPY", AvatarFaceExpression.GRUMPY),
+    DROWSY("DROWSY", AvatarFaceExpression.DROWSY),
+    LOW_BATTERY("LOW BATT", AvatarFaceExpression.LOW_BATTERY),
+    CHARGING("CHARGING", AvatarFaceExpression.CHARGING),
+    GLITCH_ERROR("GLITCH", AvatarFaceExpression.GLITCH_ERROR),
     SPEAKING("SPEAKING", AvatarFaceExpression.HAPPY, mouthShape = MouthShape.WIDE_OPEN, speaking = true),
     LISTENING("LISTENING", AvatarFaceExpression.LISTENING)
 }
@@ -102,6 +112,7 @@ fun PixelStudioScreen(
     onFrameTick: (Long) -> Unit,
     onSavePack: (CustomPixelPack) -> Unit,
     onResetPack: () -> Unit,
+    onOpenFacesGuide: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -189,6 +200,9 @@ fun PixelStudioScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                OutlinedButton(onClick = onOpenFacesGuide) {
+                    Text("Faces Guide", style = MaterialTheme.typography.labelSmall)
+                }
                 Text("Use Custom Pack", style = MaterialTheme.typography.labelMedium, color = DeskBotColors.TextSecondary)
                 Switch(
                     checked = draftPack.enabled,
@@ -372,13 +386,22 @@ fun PixelStudioScreen(
 
                 val previewState = AvatarResolvedState(
                     expression = selectedPreset.expression,
+                    followFaceOnScreen = false,
                     mouthShape = selectedPreset.mouthShape,
                     isSpeaking = selectedPreset.speaking,
                     isListening = selectedPreset == StudioPreviewPreset.LISTENING,
                     showZzzParticles = selectedPreset == StudioPreviewPreset.SLEEPY,
                     showStartleSpark = selectedPreset == StudioPreviewPreset.SURPRISED,
-                    showSparkleOverlay = selectedPreset == StudioPreviewPreset.HAPPY || selectedPreset == StudioPreviewPreset.SPARKLE,
-                    showHeartBlush = selectedPreset == StudioPreviewPreset.HAPPY || selectedPreset == StudioPreviewPreset.HEART,
+                    showQuestionSpark = selectedPreset == StudioPreviewPreset.CURIOUS,
+                    showSparkleOverlay = selectedPreset == StudioPreviewPreset.HAPPY ||
+                        selectedPreset == StudioPreviewPreset.SPARKLE ||
+                        selectedPreset == StudioPreviewPreset.STARSTRUCK,
+                    showHeartBlush = selectedPreset == StudioPreviewPreset.HAPPY ||
+                        selectedPreset == StudioPreviewPreset.HEART ||
+                        selectedPreset == StudioPreviewPreset.SHY_BLUSH,
+                    showLowBatteryIcon = selectedPreset == StudioPreviewPreset.LOW_BATTERY,
+                    showChargingBolt = selectedPreset == StudioPreviewPreset.CHARGING,
+                    showGlitchEffect = selectedPreset == StudioPreviewPreset.GLITCH_ERROR,
                     equalizerBars = if (selectedPreset == StudioPreviewPreset.LISTENING) {
                         listOf(0.3f, 0.7f, 0.9f, 0.5f, 0.8f, 1.0f, 0.7f, 0.4f, 0.9f, 0.6f, 0.4f, 0.2f)
                     } else {

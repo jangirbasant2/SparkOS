@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.deskbot.app.AppContainer
 import com.deskbot.app.avatar.AvatarState
+import com.deskbot.app.avatar.engine.AvatarExpressionSpec
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarResolvedState
 import com.deskbot.app.avatar.engine.CustomPixelPack
@@ -21,6 +22,7 @@ import com.deskbot.app.core.config.ApiKeyVerifier
 import com.deskbot.app.core.config.AppSettings
 import com.deskbot.app.core.config.AssistantVoice
 import com.deskbot.app.core.config.AvatarPalette
+import com.deskbot.app.core.config.BatteryStatusMonitor
 import com.deskbot.app.core.config.CameraLens
 import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.LiveVoiceModel
@@ -45,6 +47,7 @@ import com.deskbot.app.vision.recognition.FaceProfile
 import com.deskbot.app.vision.recognition.FaceProfileRepository
 import com.deskbot.app.vision.recognition.FaceRecognitionTracker
 import com.deskbot.app.voice.VoiceAssistantEngine
+import com.deskbot.app.voice.VoiceEvent
 import com.deskbot.app.voice.VoiceGesturePromptBridge
 import com.deskbot.app.voice.VoiceLiveSnapshot
 import com.deskbot.app.voice.VoiceState
@@ -54,13 +57,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class DeskBotRoute {
     HUD,
     SETTINGS,
-    STUDIO
+    STUDIO,
+    FACES_GUIDE
 }
 
 data class DeskBotUiState(
@@ -120,7 +126,8 @@ class DeskBotViewModel(
     private val faceProfileRepository: FaceProfileRepository,
     private val faceRecognitionTracker: FaceRecognitionTracker,
     private val customGestureRepository: CustomGestureRepository,
-    private val voiceGestureBridge: VoiceGesturePromptBridge
+    private val voiceGestureBridge: VoiceGesturePromptBridge,
+    private val batteryStatusMonitor: BatteryStatusMonitor
 ) : ViewModel() {
 
     private val _route = MutableStateFlow(DeskBotRoute.HUD)
@@ -232,19 +239,23 @@ class DeskBotViewModel(
     )
 
     init {
-        // Forward normalized tracking error into Hardware actuator & update live Phase 5 avatar sensor inputs
+        // Forward normalized tracking error into Hardware actuator & update live Phase 5.1 center-locked avatar
         viewModelScope.launch {
             combine(
                 visionPipeline.results,
                 socialCompanionEngine.state,
                 voiceEngine.state,
-                voiceEngine.liveSnapshot
-            ) { result, social, vState, vLive ->
-                Quad(result, social, vState, vLive)
-            }.collect { (result, social, vState, vLive) ->
+                voiceEngine.liveSnapshot,
+                settingsRepository.settings.map { it.followFaceOnScreen }.distinctUntilChanged()
+            ) { result, social, vState, vLive, followFace ->
+                Quint(result, social, vState, vLive, followFace)
+            }.collect { (result, social, vState, vLive, followFace) ->
                 val telemetry = result.telemetry
                 if (telemetry.hasActiveTarget) {
-                    avatarController.updateGazeTarget(telemetry.offsetX, telemetry.offsetY)
+                    avatarController.updateGazeTarget(
+                        if (followFace) telemetry.offsetX else 0f,
+                        if (followFace) telemetry.offsetY else 0f
+                    )
                     actuatorController.sendPanTilt(
                         PanTiltCommand(
                             panError = telemetry.offsetX,
@@ -258,14 +269,28 @@ class DeskBotViewModel(
                     visionResult = result,
                     socialState = social,
                     voiceState = vState,
-                    voiceLive = vLive
+                    voiceLive = vLive,
+                    followFace = followFace
                 )
+            }
+        }
+
+        // Track battery percentage & Type-C plug-in celebration events
+        viewModelScope.launch {
+            batteryStatusMonitor.status.collect { batt ->
+                avatarController.updateBatteryStatus(batt.levelPercent, batt.isCharging)
+            }
+        }
+        viewModelScope.launch {
+            batteryStatusMonitor.chargingConnectedEvents.collect {
+                avatarController.triggerChargingCelebration()
             }
         }
 
         // Observe UnknownGestureHeld prompts via the Phase 3 -> Phase 4 Voice bridge
         viewModelScope.launch {
             voiceGestureBridge.unknownGesturePrompts.collect { event ->
+                avatarController.triggerUnknownGesturePrompt()
                 _unknownGesturePrompt.value = event
                 unknownPromptDismissJob?.cancel()
                 unknownPromptDismissJob = launch {
@@ -290,9 +315,10 @@ class DeskBotViewModel(
             }
         }
 
-        // Transparent 2.5s HUD feedback toast for local host-phone control actions
+        // Transparent 2.5s HUD feedback toast for local host-phone control actions -> trigger COOL 3s avatar reaction
         viewModelScope.launch {
             phoneControlGateway.actionToasts.collect { toast ->
+                avatarController.triggerCoolFeedback()
                 _phoneActionToast.value = toast
                 phoneToastDismissJob?.cancel()
                 phoneToastDismissJob = launch {
@@ -300,6 +326,17 @@ class DeskBotViewModel(
                     if (_phoneActionToast.value == toast) {
                         _phoneActionToast.value = null
                     }
+                }
+            }
+        }
+
+        // Voice events: custom gesture learned -> COOL (3s), error -> GLITCH_ERROR (2.5s)
+        viewModelScope.launch {
+            voiceEngine.events.collect { evt ->
+                when (evt) {
+                    is VoiceEvent.GestureLabelLearned -> avatarController.triggerCoolFeedback()
+                    is VoiceEvent.Error -> avatarController.triggerGlitchError()
+                    else -> Unit
                 }
             }
         }
@@ -364,6 +401,14 @@ class DeskBotViewModel(
 
     fun setRetroPixelGridEffect(enabled: Boolean) {
         settingsRepository.setRetroPixelGridEffect(enabled)
+    }
+
+    fun setFollowFaceOnScreen(enabled: Boolean) {
+        settingsRepository.setFollowFaceOnScreen(enabled)
+    }
+
+    fun previewExpressionForGuide(spec: AvatarExpressionSpec) {
+        avatarController.triggerGuidePreview(spec, durationMs = 3_000L)
     }
 
     fun togglePreviewVisibility() {
@@ -579,10 +624,17 @@ class DeskBotViewModel(
                 faceProfileRepository = container.faceProfileRepository,
                 faceRecognitionTracker = container.faceRecognitionTracker,
                 customGestureRepository = container.customGestureRepository,
-                voiceGestureBridge = container.voiceGesturePromptBridge
+                voiceGestureBridge = container.voiceGesturePromptBridge,
+                batteryStatusMonitor = container.batteryStatusMonitor
             ) as T
         }
     }
 
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class Quint<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
+    )
 }

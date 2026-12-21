@@ -131,6 +131,7 @@ data class AppSettings(
     val displayMode: DisplayMode = DisplayMode.AVATAR,
     val avatarPalette: AvatarPalette = AvatarPalette.NEON_LIME,
     val retroPixelGridEffect: Boolean = true,
+    val followFaceOnScreen: Boolean = false,
     val showCameraOverlay: Boolean = false,
     val showMotorTelemetry: Boolean = true,
     val showFaceContours: Boolean = true,

@@ -162,7 +162,7 @@ object GeminiLiveProtocol {
                     .put("name", "set_avatar_expression")
                     .put(
                         "description",
-                        "Set DeskBot's animated pixel-art facial expression temporarily (HAPPY, EMPATHETIC, SURPRISED, PLAYFUL, FOCUSED, SLEEPY, HEART, SPARKLE, CROSS, IDLE)."
+                        "Set DeskBot's animated pixel-art facial expression temporarily (NEUTRAL, HAPPY, EMPATHETIC, SURPRISED, PLAYFUL, FOCUSED, SLEEPY, HEART, SPARKLE, CROSS, CURIOUS, STARSTRUCK, COOL, SHY_BLUSH, WINK, GRUMPY, DROWSY, LOW_BATTERY, CHARGING, GLITCH_ERROR)."
                     )
                     .put(
                         "parameters",
@@ -174,7 +174,7 @@ object GeminiLiveProtocol {
                                     "expression",
                                     JSONObject()
                                         .put("type", "STRING")
-                                        .put("description", "Expression name such as HAPPY, SURPRISED, PLAYFUL, HEART, SPARKLE, SLEEPY, IDLE")
+                                        .put("description", "Expression name such as HAPPY, CURIOUS, STARSTRUCK, COOL, SHY_BLUSH, WINK, GRUMPY, DROWSY, CHARGING, HEART, NEUTRAL")
                                 )
                             )
                             .put("required", JSONArray().put("expression"))

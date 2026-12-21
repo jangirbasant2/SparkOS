@@ -20,6 +20,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deskbot.app.ui.DeskBotRoute
 import com.deskbot.app.ui.DeskBotViewModel
+import com.deskbot.app.ui.guide.FacesAndTriggersScreen
 import com.deskbot.app.ui.hud.MainHudScreen
 import com.deskbot.app.ui.settings.SettingsScreen
 import com.deskbot.app.ui.studio.PixelStudioScreen
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
             BackHandler(enabled = uiState.route != DeskBotRoute.HUD) {
                 when (uiState.route) {
-                    DeskBotRoute.STUDIO -> viewModel.navigateTo(DeskBotRoute.SETTINGS)
+                    DeskBotRoute.STUDIO, DeskBotRoute.FACES_GUIDE -> viewModel.navigateTo(DeskBotRoute.SETTINGS)
                     DeskBotRoute.SETTINGS -> viewModel.navigateTo(DeskBotRoute.HUD)
                     DeskBotRoute.HUD -> Unit
                 }
@@ -102,7 +103,9 @@ class MainActivity : ComponentActivity() {
                         onSelectDisplayMode = viewModel::setDisplayMode,
                         onSelectAvatarPalette = viewModel::setAvatarPalette,
                         onToggleRetroPixelGrid = viewModel::setRetroPixelGridEffect,
+                        onToggleFollowFaceOnScreen = viewModel::setFollowFaceOnScreen,
                         onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO) },
+                        onOpenFacesGuide = { viewModel.navigateTo(DeskBotRoute.FACES_GUIDE) },
                         onToggleCameraOverlay = viewModel::setShowCameraOverlay,
                         onToggleMotorTelemetry = viewModel::setShowMotorTelemetry,
                         onToggleFaceContours = viewModel::setShowFaceContours,
@@ -142,6 +145,18 @@ class MainActivity : ComponentActivity() {
                         onFrameTick = viewModel::stepAvatarAnimationFrame,
                         onSavePack = viewModel::saveCustomPixelPack,
                         onResetPack = viewModel::resetCustomPixelPack,
+                        onOpenFacesGuide = { viewModel.navigateTo(DeskBotRoute.FACES_GUIDE) },
+                        onBack = { viewModel.navigateTo(DeskBotRoute.SETTINGS) }
+                    )
+
+                    DeskBotRoute.FACES_GUIDE -> FacesAndTriggersScreen(
+                        resolvedState = uiState.avatarResolved,
+                        blinkProgress = uiState.avatarState.blinkProgress,
+                        palette = uiState.settings.avatarPalette,
+                        retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        customPack = uiState.customPixelPack,
+                        onFrameTick = viewModel::stepAvatarAnimationFrame,
+                        onPreviewExpression = viewModel::previewExpressionForGuide,
                         onBack = { viewModel.navigateTo(DeskBotRoute.SETTINGS) }
                     )
                 }

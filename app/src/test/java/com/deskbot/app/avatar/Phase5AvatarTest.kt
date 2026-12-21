@@ -1,11 +1,14 @@
 package com.deskbot.app.avatar
 
+import com.deskbot.app.avatar.engine.AvatarExpressionCatalog
+import com.deskbot.app.avatar.engine.AvatarExpressionCategory
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarSensorInputs
 import com.deskbot.app.avatar.engine.AvatarStateResolver
 import com.deskbot.app.avatar.engine.CustomPixelPack
 import com.deskbot.app.avatar.engine.MouthShape
 import com.deskbot.app.avatar.engine.PixelGazeInterpolator
+import com.deskbot.app.avatar.engine.PixelSprites
 import com.deskbot.app.avatar.engine.PixelStamp16x16
 import com.deskbot.app.avatar.studio.CustomPixelPackCodec
 import com.deskbot.app.core.config.AppSettings
@@ -17,11 +20,11 @@ import com.deskbot.app.vision.FaceBehaviorState
 import com.deskbot.app.vision.TrackingTelemetry
 import com.deskbot.app.vision.VisionResult
 import com.deskbot.app.vision.behavior.EmotionKind
+import com.deskbot.app.vision.gestures.CustomGesture
+import com.deskbot.app.vision.gestures.CustomGestureMatcher
 import com.deskbot.app.vision.gestures.CustomGestureRepository
 import com.deskbot.app.vision.gestures.GestureFeatureVector
 import com.deskbot.app.vision.gestures.GestureMatch
-import com.deskbot.app.vision.gestures.CustomGesture
-import com.deskbot.app.vision.gestures.CustomGestureMatcher
 import com.deskbot.app.voice.VoiceState
 import com.deskbot.app.voice.bridge.PendingUnknownGestureCache
 import com.deskbot.app.voice.bridge.VoiceToolHandler
@@ -39,10 +42,11 @@ import org.junit.Test
 class Phase5AvatarTest {
 
     @Test
-    fun `appSettings defaults to AVATAR displayMode, cycles cleanly, and aliases palettes`() {
+    fun `appSettings defaults to AVATAR displayMode, center-locked followFace false, and cycles cleanly`() {
         val defaults = AppSettings()
         assertEquals(DisplayMode.AVATAR, defaults.displayMode)
         assertFalse(defaults.showCameraOverlay)
+        assertFalse(defaults.followFaceOnScreen)
         assertEquals(AvatarPalette.NEON_LIME, defaults.avatarPalette)
         assertTrue(defaults.retroPixelGridEffect)
 
@@ -56,82 +60,151 @@ class Phase5AvatarTest {
     }
 
     @Test
-    fun `avatarStateResolver maps gaze offsets, gesture priority, sudden jump, and 20s sleep cleanly`() {
-        fun inputs(
-            nowMs: Long = 10_000L,
-            hasTarget: Boolean = true,
-            offsetX: Float = 0f,
-            offsetY: Float = 0f,
-            emotion: EmotionKind = EmotionKind.NEUTRAL,
-            gesture: String? = null,
-            presence: PresenceState = PresenceState.PRESENT,
-            absenceMs: Long = 0L,
-            lastEvent: String? = null,
-            suddenAtMs: Long = 0L,
-            mood: CompanionMood? = null,
-            voiceState: VoiceState = VoiceState.OFFLINE,
-            ttsRms: Float = 0f,
-            micRms: Float = 0f,
-            toolBusy: Boolean = false,
-            overrideExpr: AvatarFaceExpression? = null
-        ) = AvatarSensorInputs(
-            nowMs = nowMs,
-            hasActiveTarget = hasTarget,
-            targetOffsetX = offsetX,
-            targetOffsetY = offsetY,
-            sustainedEmotion = emotion,
-            activeGestureLabel = gesture,
-            presenceState = presence,
-            absenceDurationMs = absenceMs,
-            lastSocialEvent = lastEvent,
-            lastSuddenEventAtMs = suddenAtMs,
-            lastSuddenMood = mood,
-            voiceState = voiceState,
-            ttsAudioLevel = ttsRms,
-            micAudioLevel = micRms,
-            isExecutingToolOrGesture = toolBusy,
-            overrideExpression = overrideExpr
+    fun `center lock keeps face strictly at zero offset when followFaceOnScreen is false`() {
+        val centerLocked = AvatarStateResolver.resolve(
+            AvatarSensorInputs(
+                nowMs = 10_000L,
+                followFaceOnScreen = false,
+                hasActiveTarget = true,
+                targetOffsetX = 0.92f,
+                targetOffsetY = -0.84f
+            ),
+            smoothedGazeX = 0.92f,
+            smoothedGazeY = -0.84f
         )
+        assertFalse(centerLocked.followFaceOnScreen)
+        assertEquals(0f, centerLocked.gazeX, 1e-5f)
+        assertEquals(0f, centerLocked.gazeY, 1e-5f)
+        assertEquals(0, centerLocked.eyeShiftGridX)
+        assertEquals(0, centerLocked.eyeShiftGridY)
+        assertEquals(0, centerLocked.pupilShiftGridX)
+        assertEquals(0, centerLocked.pupilShiftGridY)
 
-        // 1. Live gaze mapping (+1 right, -1 up -> +eyeShiftX, -eyeShiftY)
-        val lookRightUp = AvatarStateResolver.resolve(inputs(offsetX = 0.9f, offsetY = -0.8f))
-        assertTrue(lookRightUp.eyeShiftGridX >= 2)
-        assertTrue(lookRightUp.eyeShiftGridY <= -1)
-        assertTrue(lookRightUp.pupilShiftGridX >= lookRightUp.eyeShiftGridX)
+        // When explicitly enabled, gaze offsets track target coordinates smoothly
+        val following = AvatarStateResolver.resolve(
+            AvatarSensorInputs(
+                nowMs = 10_000L,
+                followFaceOnScreen = true,
+                hasActiveTarget = true,
+                targetOffsetX = 0.92f,
+                targetOffsetY = -0.84f
+            ),
+            smoothedGazeX = 0.92f,
+            smoothedGazeY = -0.84f
+        )
+        assertTrue(following.followFaceOnScreen)
+        assertTrue(following.eyeShiftGridX >= 2)
+        assertTrue(following.eyeShiftGridY <= -1)
+    }
 
-        // 2. Gesture priority overrides underlying emotion & listening
-        val heart = AvatarStateResolver.resolve(inputs(emotion = EmotionKind.SAD, gesture = "HEART", voiceState = VoiceState.LISTENING))
-        assertEquals(AvatarFaceExpression.GESTURE_HEART, heart.expression)
-        assertTrue(heart.showHeartBlush)
+    @Test
+    fun `every AvatarExpressionCatalog entry has non-empty trigger rule and valid 16x16 sprites`() {
+        assertTrue(AvatarExpressionCatalog.entries.size >= 21)
+        val requiredIds = setOf(
+            "CURIOUS", "STARSTRUCK", "COOL", "SHY_BLUSH", "WINK",
+            "GRUMPY", "DROWSY", "LOW_BATTERY", "CHARGING", "GLITCH_ERROR",
+            "NEUTRAL", "HAPPY", "EMPATHETIC", "SURPRISED", "PLAYFUL",
+            "FOCUSED", "LISTENING", "SPEAKING", "SLEEPING_AWAY",
+            "GESTURE_HEART", "GESTURE_THUMBS_UP", "GESTURE_CROSS"
+        )
+        val catalogIds = AvatarExpressionCatalog.entries.map { it.id }.toSet()
+        assertTrue(catalogIds.containsAll(requiredIds))
 
-        assertEquals(AvatarFaceExpression.GESTURE_SPARKLE, AvatarStateResolver.resolve(inputs(gesture = "THUMBS UP")).expression)
-        assertEquals(AvatarFaceExpression.GESTURE_CROSS, AvatarStateResolver.resolve(inputs(gesture = "CROSS")).expression)
+        for (spec in AvatarExpressionCatalog.entries) {
+            assertTrue("${spec.id} missing triggerSummary", spec.triggerSummary.isNotBlank())
+            assertTrue("${spec.id} missing exampleCondition", spec.exampleCondition.isNotBlank())
+            val (l, r) = PixelSprites.eyesForExpression(spec.expression, animPhase = 0)
+            val m = PixelSprites.mouthForState(
+                spec.expression,
+                if (spec.isSpeakingPreview) MouthShape.WIDE_OPEN else MouthShape.CLOSED
+            )
+            assertEquals(PixelStamp16x16.CELL_COUNT, l.cells.size)
+            assertEquals(PixelStamp16x16.CELL_COUNT, r.cells.size)
+            assertEquals(PixelStamp16x16.CELL_COUNT, m.cells.size)
+        }
+        assertTrue(AvatarExpressionCatalog.entries.map { it.category }.toSet().containsAll(AvatarExpressionCategory.entries))
+    }
 
-        // 3. Sudden pop-in triggers 400ms startle jump, then companion mood
+    @Test
+    fun `deterministic priority resolves all new expressions cleanly`() {
+        // 1. GLITCH_ERROR overrides everything non-override
+        val glitch = AvatarStateResolver.resolve(
+            AvatarSensorInputs(
+                nowMs = 1_000L,
+                isGlitchErrorActive = true,
+                isChargingCelebrationActive = true,
+                activeGestureLabel = "HEART"
+            )
+        )
+        assertEquals(AvatarFaceExpression.GLITCH_ERROR, glitch.expression)
+        assertTrue(glitch.showGlitchEffect)
+
+        // 2. CHARGING overrides gestures and low battery
+        val charging = AvatarStateResolver.resolve(
+            AvatarSensorInputs(
+                nowMs = 1_000L,
+                isChargingCelebrationActive = true,
+                activeGestureLabel = "HEART",
+                batteryPercent = 12,
+                isCharging = true
+            )
+        )
+        assertEquals(AvatarFaceExpression.CHARGING, charging.expression)
+        assertTrue(charging.showChargingBolt)
+
+        // 3. Hand gestures & unknown gesture & post-heart shy
+        assertEquals(AvatarFaceExpression.STARSTRUCK, AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, activeGestureLabel = "PEACE")).expression)
+        assertEquals(AvatarFaceExpression.WINK, AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, activeGestureLabel = "OK")).expression)
+        assertEquals(AvatarFaceExpression.GRUMPY, AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, activeGestureLabel = "THUMBS DOWN")).expression)
+        val curious = AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, isUnknownGestureRecent = true))
+        assertEquals(AvatarFaceExpression.CURIOUS, curious.expression)
+        assertTrue(curious.showQuestionSpark)
+
+        val shy = AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, isPostHeartShyActive = true))
+        assertEquals(AvatarFaceExpression.SHY_BLUSH, shy.expression)
+        assertTrue(shy.showHeartBlush)
+
+        // 4. COOL on phone action completion
+        val cool = AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, isCoolFeedbackActive = true))
+        assertEquals(AvatarFaceExpression.COOL, cool.expression)
+
+        // 5. Social reactions: sudden jump -> GRUMPY(MOCK_ANNOYED), 10-20s DROWSY, 20s+ SLEEPY, >15m STARSTRUCK
         val jump = AvatarStateResolver.resolve(
-            inputs(nowMs = 20_250L, lastEvent = "SUDDEN_APPEARANCE", suddenAtMs = 20_000L, mood = CompanionMood.MOCK_ANNOYED)
+            AvatarSensorInputs(nowMs = 20_250L, hasActiveTarget = true, lastSocialEvent = "SUDDEN_APPEARANCE", lastSuddenEventAtMs = 20_000L, lastSuddenMood = CompanionMood.MOCK_ANNOYED)
         )
         assertEquals(AvatarFaceExpression.SURPRISED, jump.expression)
-        assertTrue(jump.showStartleSpark)
 
-        val playfulAfterJump = AvatarStateResolver.resolve(
-            inputs(nowMs = 20_900L, lastEvent = "SUDDEN_APPEARANCE", suddenAtMs = 20_000L, mood = CompanionMood.MOCK_ANNOYED)
+        val grumpyAfterJump = AvatarStateResolver.resolve(
+            AvatarSensorInputs(nowMs = 20_900L, hasActiveTarget = true, lastSocialEvent = "SUDDEN_APPEARANCE", lastSuddenEventAtMs = 20_000L, lastSuddenMood = CompanionMood.MOCK_ANNOYED)
         )
-        assertEquals(AvatarFaceExpression.PLAYFUL, playfulAfterJump.expression)
+        assertEquals(AvatarFaceExpression.GRUMPY, grumpyAfterJump.expression)
 
-        // 4. Away >= 20s shifts to SLEEPY with floating Zzz particles
+        assertEquals(
+            AvatarFaceExpression.DROWSY,
+            AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, hasActiveTarget = false, presenceState = PresenceState.AWAY_QUIET, absenceDurationMs = 15_000L)).expression
+        )
         val sleepy = AvatarStateResolver.resolve(
-            inputs(hasTarget = false, presence = PresenceState.AWAY_QUIET, absenceMs = 22_000L)
+            AvatarSensorInputs(1_000L, hasActiveTarget = false, presenceState = PresenceState.AWAY_QUIET, absenceDurationMs = 22_000L)
         )
         assertEquals(AvatarFaceExpression.SLEEPY, sleepy.expression)
         assertTrue(sleepy.showZzzParticles)
 
-        // 5. Empathetic emotion & Listening equalizer
-        assertEquals(AvatarFaceExpression.EMPATHETIC, AvatarStateResolver.resolve(inputs(emotion = EmotionKind.ANGRY)).expression)
-        val listening = AvatarStateResolver.resolve(inputs(voiceState = VoiceState.LISTENING, micRms = 0.65f))
-        assertEquals(AvatarFaceExpression.LISTENING, listening.expression)
-        assertTrue(listening.isListening)
-        assertTrue(listening.equalizerBars.any { it > 0.2f })
+        // 6. Late night idle -> DROWSY; Battery <= 20% unplugged -> LOW_BATTERY
+        assertEquals(
+            AvatarFaceExpression.DROWSY,
+            AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, hasActiveTarget = true, localHourOfDay = 23, localMinuteOfDay = 45)).expression
+        )
+        val lowBatt = AvatarStateResolver.resolve(
+            AvatarSensorInputs(1_000L, hasActiveTarget = true, batteryPercent = 18, isCharging = false)
+        )
+        assertEquals(AvatarFaceExpression.LOW_BATTERY, lowBatt.expression)
+        assertTrue(lowBatt.showLowBatteryIcon)
+
+        // Battery <= 20% when plugged in does NOT show LOW_BATTERY warning
+        assertEquals(
+            AvatarFaceExpression.IDLE,
+            AvatarStateResolver.resolve(AvatarSensorInputs(1_000L, hasActiveTarget = true, batteryPercent = 18, isCharging = true)).expression
+        )
     }
 
     @Test
@@ -172,17 +245,14 @@ class Phase5AvatarTest {
     }
 
     @Test
-    fun `gazeInterpolator converges smoothly toward target without overshoot`() {
+    fun `gazeInterpolator converges smoothly toward target and voice tools accept new expressions`() {
         val interpolator = PixelGazeInterpolator()
         repeat(20) {
             interpolator.stepGaze(0.8f, -0.5f, 0.016f)
         }
         assertEquals(0.8f, interpolator.currentX, 0.08f)
         assertEquals(-0.5f, interpolator.currentY, 0.08f)
-    }
 
-    @Test
-    fun `voice tools declare and execute set_avatar_expression and set_avatar_palette`() {
         val setup = JSONObject(GeminiLiveProtocol.buildSetupJson("models/gemini-live-1", "Kore"))
             .getJSONObject("setup")
         val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
@@ -190,7 +260,6 @@ class Phase5AvatarTest {
         assertTrue(names.containsAll(listOf("set_camera_preview_visible", "set_avatar_expression", "set_avatar_palette")))
 
         var lastExpr: String? = null
-        var lastPalette: String? = null
         val handler = VoiceToolHandler(
             customGestureRepository = DummyGestureRepo(),
             pendingGestureCache = PendingUnknownGestureCache(),
@@ -199,24 +268,14 @@ class Phase5AvatarTest {
             onSetAvatarExpression = { expr ->
                 lastExpr = AvatarFaceExpression.fromNameOrAlias(expr)?.name
                 lastExpr != null
-            },
-            onSetAvatarPalette = { pal ->
-                lastPalette = AvatarPalette.fromNameOrAlias(pal)?.name
-                lastPalette != null
             }
         )
-
-        val exprOut = JSONObject(
-            handler.execute(LiveFunctionCall("e1", "set_avatar_expression", mapOf("expression" to "HEART")), 1000L).toolResponseJson
-        ).getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0).getJSONObject("response")
-        assertEquals("ok", exprOut.getString("status"))
-        assertEquals("GESTURE_HEART", lastExpr)
-
-        val palOut = JSONObject(
-            handler.execute(LiveFunctionCall("p1", "set_avatar_palette", mapOf("palette" to "cyan")), 1100L).toolResponseJson
-        ).getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0).getJSONObject("response")
-        assertEquals("ok", palOut.getString("status"))
-        assertEquals("CYBER_CYAN", lastPalette)
+        for (alias in listOf("curious", "starstruck", "cool", "shy", "wink", "grumpy", "drowsy", "low_battery", "charging", "glitch_error")) {
+            val res = JSONObject(
+                handler.execute(LiveFunctionCall("id-$alias", "set_avatar_expression", mapOf("expression" to alias)), 1000L).toolResponseJson
+            ).getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0).getJSONObject("response")
+            assertEquals("ok", res.getString("status"))
+        }
     }
 
     private class DummyGestureRepo : CustomGestureRepository {

@@ -6,6 +6,7 @@ import com.deskbot.app.avatar.engine.DeskBotAvatarController
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.avatar.studio.JsonCustomPixelPackRepository
 import com.deskbot.app.core.config.ApiKeyVerifier
+import com.deskbot.app.core.config.BatteryStatusMonitor
 import com.deskbot.app.core.config.EncryptedSettingsRepository
 import com.deskbot.app.core.config.GeminiApiKeyVerifier
 import com.deskbot.app.core.config.SettingsRepository
@@ -41,6 +42,10 @@ class AppContainer(application: Application) {
 
     val apiKeyVerifier: ApiKeyVerifier by lazy {
         GeminiApiKeyVerifier()
+    }
+
+    val batteryStatusMonitor: BatteryStatusMonitor by lazy {
+        BatteryStatusMonitor(application)
     }
 
     val faceProfileRepository: FaceProfileRepository by lazy {

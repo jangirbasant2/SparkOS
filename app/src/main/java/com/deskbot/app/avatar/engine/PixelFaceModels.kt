@@ -5,44 +5,63 @@ import com.deskbot.app.social.PresenceState
 import com.deskbot.app.vision.behavior.EmotionKind
 import com.deskbot.app.voice.VoiceState
 import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Distinct expressive pixel-art face states supported in Phase 5.
+ * Distinct expressive pixel-art face states supported across Phase 5 & Phase 5.1.
  */
 enum class AvatarFaceExpression(val displayLabel: String) {
-    IDLE("IDLE"),
+    IDLE("NEUTRAL"),
     HAPPY("HAPPY"),
-    EMPATHETIC("CALM"),
+    EMPATHETIC("EMPATHETIC"),
     SURPRISED("SURPRISED"),
     PLAYFUL("PLAYFUL"),
-    FOCUSED("THINKING"),
+    FOCUSED("FOCUSED"),
     LISTENING("LISTENING"),
-    SLEEPY("SLEEPY"),
-    GESTURE_HEART("HEART"),
-    GESTURE_SPARKLE("SPARKLE"),
-    GESTURE_CROSS("CROSS");
+    SLEEPY("SLEEPING_AWAY"),
+    GESTURE_HEART("GESTURE_HEART"),
+    GESTURE_SPARKLE("GESTURE_THUMBS_UP"),
+    GESTURE_CROSS("GESTURE_CROSS"),
+    CURIOUS("CURIOUS"),
+    STARSTRUCK("STARSTRUCK"),
+    COOL("COOL"),
+    SHY_BLUSH("SHY_BLUSH"),
+    WINK("WINK"),
+    GRUMPY("GRUMPY"),
+    DROWSY("DROWSY"),
+    LOW_BATTERY("LOW_BATTERY"),
+    CHARGING("CHARGING"),
+    GLITCH_ERROR("GLITCH_ERROR");
 
     companion object {
         fun fromNameOrAlias(raw: String): AvatarFaceExpression? {
             val norm = raw.trim().uppercase()
                 .replace("-", "_")
                 .replace(" ", "_")
-            return when {
-                norm in setOf("IDLE", "NEUTRAL", "NORMAL", "DEFAULT") -> IDLE
-                norm in setOf("HAPPY", "CHEERFUL", "SMILE", "SMILING", "EXCITED") -> HAPPY
-                norm in setOf("EMPATHETIC", "CALM", "WARM", "SAD", "COMFORT") -> EMPATHETIC
-                norm in setOf("SURPRISED", "STARTLED", "SHOCKED", "WOW") -> SURPRISED
-                norm in setOf("PLAYFUL", "MOCK_ANNOYED", "SMIRK", "CHEEKY", "WINK") -> PLAYFUL
-                norm in setOf("FOCUSED", "THINKING", "CURIOUS", "SCANNING", "BUSY") -> FOCUSED
-                norm in setOf("LISTENING", "ATTENTIVE", "HEARING") -> LISTENING
-                norm in setOf("SLEEPY", "DROWSY", "SLEEP", "TIRED", "ZZZ") -> SLEEPY
-                norm in setOf("GESTURE_HEART", "HEART", "LOVE") -> GESTURE_HEART
-                norm in setOf("GESTURE_SPARKLE", "SPARKLE", "THUMBS_UP", "THUMBSUP", "OK", "PEACE") -> GESTURE_SPARKLE
-                norm in setOf("GESTURE_CROSS", "CROSS", "NO", "X") -> GESTURE_CROSS
+            return when (norm) {
+                "IDLE", "NEUTRAL", "NORMAL", "DEFAULT" -> IDLE
+                "HAPPY", "CHEERFUL", "SMILE", "SMILING", "EXCITED_SMILE" -> HAPPY
+                "EMPATHETIC", "CALM", "WARM", "SAD", "COMFORT" -> EMPATHETIC
+                "SURPRISED", "STARTLED", "SHOCKED", "WOW" -> SURPRISED
+                "PLAYFUL", "PLAYFULLY_STARTLED", "SMIRK" -> PLAYFUL
+                "FOCUSED", "THINKING", "SCANNING", "BUSY" -> FOCUSED
+                "LISTENING", "ATTENTIVE", "HEARING" -> LISTENING
+                "SLEEPY", "SLEEPING_AWAY", "SLEEP", "ZZZ" -> SLEEPY
+                "GESTURE_HEART", "HEART", "LOVE" -> GESTURE_HEART
+                "GESTURE_SPARKLE", "GESTURE_THUMBS_UP", "SPARKLE", "THUMBS_UP", "THUMBSUP" -> GESTURE_SPARKLE
+                "GESTURE_CROSS", "CROSS", "NO", "X" -> GESTURE_CROSS
+                "CURIOUS", "CONFUSED", "QUESTION", "QUESTIONING" -> CURIOUS
+                "STARSTRUCK", "STAR_EYES", "STARS", "EXCITED", "PEACE" -> STARSTRUCK
+                "COOL", "PROUD", "SHADES", "SUNGLASSES" -> COOL
+                "SHY_BLUSH", "SHY", "BLUSH", "APPRECIATIVE" -> SHY_BLUSH
+                "WINK", "CHEEKY", "OK" -> WINK
+                "GRUMPY", "ANNOYED", "MOCK_ANNOYED", "THUMBS_DOWN", "STERN" -> GRUMPY
+                "DROWSY", "TIRED", "YAWN" -> DROWSY
+                "LOW_BATTERY", "BATTERY_LOW", "WEAK" -> LOW_BATTERY
+                "CHARGING", "ENERGIZED", "PLUGGED_IN" -> CHARGING
+                "GLITCH_ERROR", "GLITCH", "DIZZY", "ERROR", "OFFLINE" -> GLITCH_ERROR
                 else -> entries.firstOrNull { it.name == norm }
             }
         }
@@ -62,8 +81,8 @@ enum class MouthShape {
 
 /**
  * 16x16 virtual stamp matrix (`256` integer color indices):
- * `0` = transparent, `1` = primary palette color, `2` = crisp white highlight, `3` = accent/heart/blush,
- * `4` = pupil cutout slot shifted dynamically by gaze offsets inside standard eyes.
+ * `0` = transparent, `1` = primary palette color, `2` = crisp white highlight, `3` = accent/blush,
+ * `4` = pupil anchor slot shifted inside eye, `5` = shaded dark lens tint (`COOL` shades).
  */
 data class PixelStamp16x16(
     val cells: List<Int> = List(CELL_COUNT) { CELL_EMPTY }
@@ -109,6 +128,7 @@ data class PixelStamp16x16(
         const val CELL_HIGHLIGHT = 2
         const val CELL_ACCENT = 3
         const val CELL_PUPIL = 4
+        const val CELL_SHADED_LENS = 5
 
         fun empty(): PixelStamp16x16 = PixelStamp16x16()
 
@@ -116,7 +136,7 @@ data class PixelStamp16x16(
             if (arr == null || arr.length() != CELL_COUNT) return null
             val list = ArrayList<Int>(CELL_COUNT)
             for (i in 0 until CELL_COUNT) {
-                list.add(arr.optInt(i, CELL_EMPTY).coerceIn(0, 4))
+                list.add(arr.optInt(i, CELL_EMPTY).coerceIn(0, 5))
             }
             return PixelStamp16x16(list)
         }
@@ -135,25 +155,38 @@ data class CustomPixelPack(
 )
 
 /**
- * Snapshot of live vision, social, and voice signals consumed by [AvatarStateResolver].
+ * Snapshot of live vision, social, battery, and voice signals consumed by [AvatarStateResolver].
  */
 data class AvatarSensorInputs(
     val nowMs: Long,
-    val hasActiveTarget: Boolean,
-    val targetOffsetX: Float,
-    val targetOffsetY: Float,
-    val sustainedEmotion: EmotionKind,
-    val activeGestureLabel: String?,
-    val presenceState: PresenceState,
-    val absenceDurationMs: Long,
-    val lastSocialEvent: String?,
-    val lastSuddenEventAtMs: Long,
-    val lastSuddenMood: CompanionMood?,
-    val voiceState: VoiceState,
-    val ttsAudioLevel: Float,
-    val micAudioLevel: Float,
-    val isExecutingToolOrGesture: Boolean,
-    val overrideExpression: AvatarFaceExpression?
+    val followFaceOnScreen: Boolean = false,
+    val hasActiveTarget: Boolean = false,
+    val targetOffsetX: Float = 0f,
+    val targetOffsetY: Float = 0f,
+    val sustainedEmotion: EmotionKind = EmotionKind.NEUTRAL,
+    val activeGestureLabel: String? = null,
+    val presenceState: PresenceState = PresenceState.AWAY_QUIET,
+    val absenceDurationMs: Long = 0L,
+    val lastSocialEvent: String? = null,
+    val lastSuddenEventAtMs: Long = 0L,
+    val lastSuddenMood: CompanionMood? = null,
+    val voiceState: VoiceState = VoiceState.OFFLINE,
+    val ttsAudioLevel: Float = 0f,
+    val micAudioLevel: Float = 0f,
+    val isExecutingToolOrGesture: Boolean = false,
+    val isUnknownGestureRecent: Boolean = false,
+    val isPostHeartShyActive: Boolean = false,
+    val isCoolFeedbackActive: Boolean = false,
+    val isChargingCelebrationActive: Boolean = false,
+    val isGlitchErrorActive: Boolean = false,
+    val isReunionStarstruckActive: Boolean = false,
+    val isProactiveWinkActive: Boolean = false,
+    val batteryPercent: Int = 100,
+    val isCharging: Boolean = false,
+    val localHourOfDay: Int = 12,
+    val localMinuteOfDay: Int = 0,
+    val overrideExpression: AvatarFaceExpression? = null,
+    val overrideSpeakingPreview: Boolean = false
 )
 
 /**
@@ -161,6 +194,9 @@ data class AvatarSensorInputs(
  */
 data class AvatarResolvedState(
     val expression: AvatarFaceExpression = AvatarFaceExpression.IDLE,
+    val activeSpecId: String = "NEUTRAL",
+    val activeReason: String = "Idle default",
+    val followFaceOnScreen: Boolean = false,
     val gazeX: Float = 0f,
     val gazeY: Float = 0f,
     val eyeShiftGridX: Int = 0,
@@ -172,8 +208,12 @@ data class AvatarResolvedState(
     val isListening: Boolean = false,
     val showZzzParticles: Boolean = false,
     val showStartleSpark: Boolean = false,
+    val showQuestionSpark: Boolean = false,
     val showSparkleOverlay: Boolean = false,
     val showHeartBlush: Boolean = false,
+    val showLowBatteryIcon: Boolean = false,
+    val showChargingBolt: Boolean = false,
+    val showGlitchEffect: Boolean = false,
     val equalizerBars: List<Float> = List(EQUALIZER_BAR_COUNT) { 0f }
 ) {
     companion object {
@@ -182,7 +222,7 @@ data class AvatarResolvedState(
 }
 
 /**
- * Pure spring-smoothed gaze & autonomous blinking / idle animator state machine.
+ * Pure spring-smoothed gaze & autonomous blinking animator state machine.
  */
 class PixelGazeInterpolator {
     var currentX: Float = 0f
@@ -190,7 +230,7 @@ class PixelGazeInterpolator {
     var currentY: Float = 0f
         private set
 
-    private var blinkProgress: Float = 0f // 0 = open, 1 = fully closed
+    private var blinkProgress: Float = 0f
     private var nextBlinkAtMs: Long = 3_400L
     private var blinkStartMs: Long = 0L
     private var doubleBlinkPending: Boolean = false
@@ -234,56 +274,86 @@ class PixelGazeInterpolator {
 }
 
 /**
- * Pure, deterministic resolver translating Phase 1–4.5 telemetry into Phase 5 pixel-art frames.
+ * Pure deterministic resolver applying Phase 5.1 center lock + strict priority hierarchy.
  */
 object AvatarStateResolver {
     const val SUDDEN_JUMP_DURATION_MS = 400L
+    const val AWAY_DROWSY_THRESHOLD_MS = 10_000L
     const val AWAY_SLEEP_THRESHOLD_MS = 20_000L
+    const val LOW_BATTERY_PERCENT = 20
+
+    private data class ExpressionResolution(
+        val expression: AvatarFaceExpression,
+        val specId: String,
+        val reason: String
+    )
 
     fun resolve(
         inputs: AvatarSensorInputs,
         smoothedGazeX: Float = inputs.targetOffsetX,
         smoothedGazeY: Float = inputs.targetOffsetY
     ): AvatarResolvedState {
-        val expression = resolveExpression(inputs)
-        val (effectiveGazeX, effectiveGazeY) = resolveEffectiveGaze(inputs, expression, smoothedGazeX, smoothedGazeY)
+        val resolution = resolveWithReason(inputs)
+        val expression = resolution.expression
 
-        // Note: camera pixel offsets follow screen coordinates (-1 left .. +1 right, -1 top .. +1 bottom).
-        // Shift whole eyes gently (max +-3 grid cells) & internal glint slightly more (max +-4 cells).
-        val eyeShiftX = (effectiveGazeX * 3.0f).roundToInt().coerceIn(-3, 3)
-        val eyeShiftY = (effectiveGazeY * 2.0f).roundToInt().coerceIn(-2, 2)
-        val pupilShiftX = (effectiveGazeX * 4.0f).roundToInt().coerceIn(-4, 4)
-        val pupilShiftY = (effectiveGazeY * 2.5f).roundToInt().coerceIn(-2, 2)
+        // Strict Phase 5.1 Center Lock: keep face dead-center (0, 0) unless Follow Face on Screen is explicitly ON
+        val effectiveGazeX: Float
+        val effectiveGazeY: Float
+        val eyeShiftX: Int
+        val eyeShiftY: Int
+        val pupilShiftX: Int
+        val pupilShiftY: Int
 
-        val isSpeaking = inputs.voiceState == VoiceState.SPEAKING
+        if (!inputs.followFaceOnScreen) {
+            effectiveGazeX = 0f
+            effectiveGazeY = 0f
+            eyeShiftX = 0
+            eyeShiftY = 0
+            pupilShiftX = 0
+            pupilShiftY = 0
+        } else {
+            val (gx, gy) = resolveEffectiveGaze(inputs, expression, smoothedGazeX, smoothedGazeY)
+            effectiveGazeX = gx
+            effectiveGazeY = gy
+            eyeShiftX = (gx * 3.0f).roundToInt().coerceIn(-3, 3)
+            eyeShiftY = (gy * 2.0f).roundToInt().coerceIn(-2, 2)
+            pupilShiftX = (gx * 4.0f).roundToInt().coerceIn(-4, 4)
+            pupilShiftY = (gy * 2.5f).roundToInt().coerceIn(-2, 2)
+        }
+
+        val isSpeaking = inputs.voiceState == VoiceState.SPEAKING || inputs.overrideSpeakingPreview
         val isListening = inputs.voiceState == VoiceState.LISTENING
         val isCheerful = expression == AvatarFaceExpression.HAPPY ||
             expression == AvatarFaceExpression.GESTURE_HEART ||
-            expression == AvatarFaceExpression.GESTURE_SPARKLE
+            expression == AvatarFaceExpression.GESTURE_SPARKLE ||
+            expression == AvatarFaceExpression.STARSTRUCK ||
+            expression == AvatarFaceExpression.SHY_BLUSH ||
+            expression == AvatarFaceExpression.WINK
 
+        val effectiveTtsLevel = if (inputs.overrideSpeakingPreview) 0.35f else inputs.ttsAudioLevel
         val mouthShape = mapAudioRmsToMouthShape(
-            rms = inputs.ttsAudioLevel,
+            rms = effectiveTtsLevel,
             isSpeaking = isSpeaking,
             isCheerful = isCheerful
         )
-
-        val showZzz = expression == AvatarFaceExpression.SLEEPY &&
-            (inputs.overrideExpression == AvatarFaceExpression.SLEEPY ||
-                inputs.absenceDurationMs >= AWAY_SLEEP_THRESHOLD_MS ||
-                inputs.sustainedEmotion == EmotionKind.DROWSY)
 
         val isSuddenJumpWindow = inputs.lastSocialEvent == "SUDDEN_APPEARANCE" &&
             inputs.lastSuddenEventAtMs > 0L &&
             (inputs.nowMs - inputs.lastSuddenEventAtMs) in 0L..SUDDEN_JUMP_DURATION_MS
 
+        val showZzz = expression == AvatarFaceExpression.SLEEPY
         val showSpark = expression == AvatarFaceExpression.SURPRISED &&
             (isSuddenJumpWindow || inputs.overrideExpression == AvatarFaceExpression.SURPRISED)
-
+        val showQuestion = expression == AvatarFaceExpression.CURIOUS
         val showSparkle = expression == AvatarFaceExpression.GESTURE_SPARKLE ||
+            expression == AvatarFaceExpression.HAPPY ||
+            expression == AvatarFaceExpression.STARSTRUCK
+        val showBlush = expression == AvatarFaceExpression.GESTURE_HEART ||
+            expression == AvatarFaceExpression.SHY_BLUSH ||
             expression == AvatarFaceExpression.HAPPY
-
-        val showHeartBlush = expression == AvatarFaceExpression.GESTURE_HEART ||
-            expression == AvatarFaceExpression.HAPPY
+        val showLowBatt = expression == AvatarFaceExpression.LOW_BATTERY
+        val showCharging = expression == AvatarFaceExpression.CHARGING
+        val showGlitch = expression == AvatarFaceExpression.GLITCH_ERROR
 
         val eqBars = buildEqualizerBars(
             micLevel = inputs.micAudioLevel,
@@ -291,8 +361,22 @@ object AvatarStateResolver {
             nowMs = inputs.nowMs
         )
 
+        val finalSpecId = if (isSpeaking && inputs.overrideExpression == null && expression != AvatarFaceExpression.GLITCH_ERROR && expression != AvatarFaceExpression.CHARGING) {
+            "SPEAKING"
+        } else {
+            resolution.specId
+        }
+        val finalReason = if (isSpeaking && finalSpecId == "SPEAKING") {
+            "Assistant speaking (${mouthShape.name})"
+        } else {
+            resolution.reason
+        }
+
         return AvatarResolvedState(
             expression = expression,
+            activeSpecId = finalSpecId,
+            activeReason = finalReason,
+            followFaceOnScreen = inputs.followFaceOnScreen,
             gazeX = effectiveGazeX,
             gazeY = effectiveGazeY,
             eyeShiftGridX = eyeShiftX,
@@ -304,67 +388,125 @@ object AvatarStateResolver {
             isListening = isListening,
             showZzzParticles = showZzz,
             showStartleSpark = showSpark,
+            showQuestionSpark = showQuestion,
             showSparkleOverlay = showSparkle,
-            showHeartBlush = showHeartBlush,
+            showHeartBlush = showBlush,
+            showLowBatteryIcon = showLowBatt,
+            showChargingBolt = showCharging,
+            showGlitchEffect = showGlitch,
             equalizerBars = eqBars
         )
     }
 
     fun resolveExpression(inputs: AvatarSensorInputs): AvatarFaceExpression {
-        // 1. Explicit voice or Studio expression preview override
-        inputs.overrideExpression?.let { return it }
+        return resolveWithReason(inputs).expression
+    }
 
-        // 2. Active hand gesture reaction priority
-        val gestureUpper = inputs.activeGestureLabel.orEmpty().trim().uppercase()
-        when (gestureUpper) {
-            "HEART" -> return AvatarFaceExpression.GESTURE_HEART
-            "THUMBS UP", "THUMBS_UP", "OK", "PEACE" -> return AvatarFaceExpression.GESTURE_SPARKLE
-            "CROSS" -> return AvatarFaceExpression.GESTURE_CROSS
+    /**
+     * Deterministic priority order:
+     * System Error / Charging -> Unknown/Gesture/Post-Heart -> Phone Action -> Social Reaction
+     * -> Sustained Emotion / Late Night Drowsy -> Low Battery -> Listening / Neutral.
+     */
+    private fun resolveWithReason(inputs: AvatarSensorInputs): ExpressionResolution {
+        // 0. Explicit Voice / Studio / Guide-Test override
+        inputs.overrideExpression?.let { expr ->
+            val spec = AvatarExpressionCatalog.specForExpression(expr, inputs.overrideSpeakingPreview)
+            return ExpressionResolution(expr, spec.id, "Preview / voice override (${spec.displayName})")
         }
 
-        // 3. Sudden pop-in reaction: crisp 400ms startled jump, then playful or cheerful mood
+        // 1. System critical feedback: Glitch Error > Charging celebration
+        if (inputs.isGlitchErrorActive || inputs.voiceState == VoiceState.ERROR) {
+            return ExpressionResolution(AvatarFaceExpression.GLITCH_ERROR, "GLITCH_ERROR", "Voice WebSocket error / disconnect")
+        }
+        if (inputs.isChargingCelebrationActive) {
+            return ExpressionResolution(AvatarFaceExpression.CHARGING, "CHARGING", "Type-C / USB power connected")
+        }
+
+        // 2. Active Hand Gestures & Unknown Gesture Question
+        val gestureUpper = inputs.activeGestureLabel.orEmpty().trim().uppercase()
+        when (gestureUpper) {
+            "HEART" -> return ExpressionResolution(AvatarFaceExpression.GESTURE_HEART, "GESTURE_HEART", "Gesture detected: HEART")
+            "PEACE" -> return ExpressionResolution(AvatarFaceExpression.STARSTRUCK, "STARSTRUCK", "Gesture detected: PEACE")
+            "OK" -> return ExpressionResolution(AvatarFaceExpression.WINK, "WINK", "Gesture detected: OK")
+            "THUMBS UP", "THUMBS_UP" -> return ExpressionResolution(AvatarFaceExpression.GESTURE_SPARKLE, "GESTURE_THUMBS_UP", "Gesture detected: THUMBS UP")
+            "THUMBS DOWN", "THUMBS_DOWN" -> return ExpressionResolution(AvatarFaceExpression.GRUMPY, "GRUMPY", "Gesture detected: THUMBS DOWN")
+            "CROSS" -> return ExpressionResolution(AvatarFaceExpression.GESTURE_CROSS, "GESTURE_CROSS", "Gesture detected: CROSS")
+        }
+        if (inputs.isUnknownGestureRecent || inputs.isExecutingToolOrGesture) {
+            val reason = if (inputs.isUnknownGestureRecent) "Unknown gesture held steady (1.5s)" else "Asking / processing gesture"
+            return ExpressionResolution(AvatarFaceExpression.CURIOUS, "CURIOUS", reason)
+        }
+        if (inputs.isPostHeartShyActive) {
+            return ExpressionResolution(AvatarFaceExpression.SHY_BLUSH, "SHY_BLUSH", "Post-Heart blush follow-through")
+        }
+
+        // 3. Phone action / newly taught custom gesture completion (3s COOL sunglasses)
+        if (inputs.isCoolFeedbackActive) {
+            return ExpressionResolution(AvatarFaceExpression.COOL, "COOL", "Phone control action or gesture saved")
+        }
+
+        // 4. Voice connecting
+        if (inputs.voiceState == VoiceState.CONNECTING) {
+            return ExpressionResolution(AvatarFaceExpression.FOCUSED, "FOCUSED", "Connecting Gemini Live session")
+        }
+
+        // 5. Social reactions: >15m reunion STARSTRUCK, sudden pop-in jump/mood, proactive check-in wink, away drowsy/sleep
+        if (inputs.isReunionStarstruckActive) {
+            return ExpressionResolution(AvatarFaceExpression.STARSTRUCK, "STARSTRUCK", "Enthusiastic reunion after >15 min away")
+        }
         val sinceSudden = if (inputs.lastSuddenEventAtMs > 0L) inputs.nowMs - inputs.lastSuddenEventAtMs else Long.MAX_VALUE
         if (inputs.lastSocialEvent == "SUDDEN_APPEARANCE" && sinceSudden in 0L..1_800L) {
             if (sinceSudden <= SUDDEN_JUMP_DURATION_MS) {
-                return AvatarFaceExpression.SURPRISED
+                return ExpressionResolution(AvatarFaceExpression.SURPRISED, "SURPRISED", "Sudden pop-in startle jump")
             }
             return when (inputs.lastSuddenMood) {
-                CompanionMood.MOCK_ANNOYED, CompanionMood.PLAYFULLY_STARTLED -> AvatarFaceExpression.PLAYFUL
-                CompanionMood.HAPPY_SURPRISED, CompanionMood.AMUSED, null -> AvatarFaceExpression.HAPPY
+                CompanionMood.MOCK_ANNOYED -> ExpressionResolution(AvatarFaceExpression.GRUMPY, "GRUMPY", "Sudden pop-in mood: MOCK_ANNOYED")
+                CompanionMood.PLAYFULLY_STARTLED -> ExpressionResolution(AvatarFaceExpression.PLAYFUL, "PLAYFUL", "Sudden pop-in mood: PLAYFUL")
+                CompanionMood.HAPPY_SURPRISED, CompanionMood.AMUSED, null ->
+                    ExpressionResolution(AvatarFaceExpression.HAPPY, "HAPPY", "Sudden pop-in mood: ${inputs.lastSuddenMood?.name ?: "HAPPY"}")
             }
         }
-
-        // 4. Active voice connecting / tool call / unknown-gesture question focus
-        if (inputs.isExecutingToolOrGesture || inputs.voiceState == VoiceState.CONNECTING) {
-            return AvatarFaceExpression.FOCUSED
+        if (inputs.isProactiveWinkActive) {
+            return ExpressionResolution(AvatarFaceExpression.WINK, "WINK", "Friendly proactive check-in")
         }
-
-        // 5. Absent / Away -> searching first, then SLEEPY after 20+s away
         if (!inputs.hasActiveTarget &&
-            (inputs.presenceState == PresenceState.ABSENT_CALLED || inputs.presenceState == PresenceState.AWAY_QUIET)
+            (inputs.presenceState == PresenceState.BRIEF_ABSENCE ||
+                inputs.presenceState == PresenceState.ABSENT_CALLED ||
+                inputs.presenceState == PresenceState.AWAY_QUIET)
         ) {
-            return if (inputs.absenceDurationMs >= AWAY_SLEEP_THRESHOLD_MS) {
-                AvatarFaceExpression.SLEEPY
-            } else {
-                AvatarFaceExpression.IDLE
+            if (inputs.absenceDurationMs >= AWAY_SLEEP_THRESHOLD_MS) {
+                return ExpressionResolution(AvatarFaceExpression.SLEEPY, "SLEEPING_AWAY", "Absent >= 20 seconds")
+            } else if (inputs.absenceDurationMs >= AWAY_DROWSY_THRESHOLD_MS) {
+                return ExpressionResolution(AvatarFaceExpression.DROWSY, "DROWSY", "Absent 10–20s wind-down")
             }
         }
 
-        // 6. User FACS emotion empathy mapping
+        // 6. User sustained FACS emotions
         when (inputs.sustainedEmotion) {
-            EmotionKind.HAPPY -> return AvatarFaceExpression.HAPPY
-            EmotionKind.ANGRY, EmotionKind.SAD -> return AvatarFaceExpression.EMPATHETIC
-            EmotionKind.SURPRISED -> return AvatarFaceExpression.SURPRISED
-            EmotionKind.DROWSY -> return AvatarFaceExpression.SLEEPY
-            EmotionKind.FOCUSED -> return AvatarFaceExpression.FOCUSED
+            EmotionKind.HAPPY -> return ExpressionResolution(AvatarFaceExpression.HAPPY, "HAPPY", "User sustained HAPPY")
+            EmotionKind.ANGRY, EmotionKind.SAD -> return ExpressionResolution(AvatarFaceExpression.EMPATHETIC, "EMPATHETIC", "User sustained ${inputs.sustainedEmotion.name}")
+            EmotionKind.SURPRISED -> return ExpressionResolution(AvatarFaceExpression.SURPRISED, "SURPRISED", "User sustained SURPRISED")
+            EmotionKind.FOCUSED -> return ExpressionResolution(AvatarFaceExpression.FOCUSED, "FOCUSED", "User sustained FOCUSED")
+            EmotionKind.DROWSY -> return ExpressionResolution(AvatarFaceExpression.DROWSY, "DROWSY", "User sustained DROWSY")
             EmotionKind.NEUTRAL -> Unit
         }
 
-        // 7. Voice listening attentive state vs calm idle
+        // Late-night idle DROWSY (after 23:30 or before 05:00)
+        val isLateNight = (inputs.localHourOfDay == 23 && inputs.localMinuteOfDay >= 30) || inputs.localHourOfDay < 5
+        if (isLateNight && inputs.voiceState == VoiceState.OFFLINE) {
+            return ExpressionResolution(AvatarFaceExpression.DROWSY, "DROWSY", "Late night idle (after 11:30 PM)")
+        }
+
+        // 7. Low Battery warning when unplugged (<= 20%)
+        if (inputs.batteryPercent in 1..LOW_BATTERY_PERCENT && !inputs.isCharging) {
+            return ExpressionResolution(AvatarFaceExpression.LOW_BATTERY, "LOW_BATTERY", "Battery at ${inputs.batteryPercent}% unplugged")
+        }
+
+        // 8. Voice listening vs default neutral center idle
         return if (inputs.voiceState == VoiceState.LISTENING) {
-            AvatarFaceExpression.LISTENING
+            ExpressionResolution(AvatarFaceExpression.LISTENING, "LISTENING", "Listening via Gemini Live mic")
         } else {
-            AvatarFaceExpression.IDLE
+            ExpressionResolution(AvatarFaceExpression.IDLE, "NEUTRAL", "Idle default")
         }
     }
 
@@ -374,7 +516,6 @@ object AvatarStateResolver {
         smoothedGazeX: Float,
         smoothedGazeY: Float
     ): Pair<Float, Float> {
-        // Searching side-to-side glance when user recently walked out of frame (< 20s away)
         if (!inputs.hasActiveTarget && expression != AvatarFaceExpression.SLEEPY &&
             (inputs.presenceState == PresenceState.BRIEF_ABSENCE ||
                 inputs.presenceState == PresenceState.ABSENT_CALLED ||
@@ -386,9 +527,6 @@ object AvatarStateResolver {
         return smoothedGazeX.coerceIn(-1f, 1f) to smoothedGazeY.coerceIn(-1f, 1f)
     }
 
-    /**
-     * Maps normalized 24 kHz TTS PCM loudness in [0, 1] into 5 crisp animated mouth buckets.
-     */
     fun mapAudioRmsToMouthShape(
         rms: Float,
         isSpeaking: Boolean,

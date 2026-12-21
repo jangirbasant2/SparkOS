@@ -74,7 +74,9 @@ fun SettingsScreen(
     onSelectDisplayMode: (DisplayMode) -> Unit,
     onSelectAvatarPalette: (AvatarPalette) -> Unit,
     onToggleRetroPixelGrid: (Boolean) -> Unit,
+    onToggleFollowFaceOnScreen: (Boolean) -> Unit,
     onOpenPixelStudio: () -> Unit,
+    onOpenFacesGuide: () -> Unit,
     onToggleCameraOverlay: (Boolean) -> Unit,
     onToggleMotorTelemetry: (Boolean) -> Unit,
     onToggleFaceContours: (Boolean) -> Unit,
@@ -230,20 +232,38 @@ fun SettingsScreen(
                         checked = uiState.settings.retroPixelGridEffect,
                         onCheckedChange = onToggleRetroPixelGrid
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Follow Face on Screen (Off for Motor Body)",
+                        subtitle = "Default OFF: keeps face dead-center for future pan-tilt motors while background offsetX/Y keeps tracking.",
+                        checked = uiState.settings.followFaceOnScreen,
+                        onCheckedChange = onToggleFollowFaceOnScreen
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = onOpenPixelStudio,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = DeskBotColors.LimeTrack,
-                            contentColor = DeskBotColors.BlackVoid
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (uiState.customPixelPack.enabled) "Open Pixel Face Studio (Custom Active)" else "Customize Pixel Face (Open Studio)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.Black
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onOpenPixelStudio,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeskBotColors.LimeTrack,
+                                contentColor = DeskBotColors.BlackVoid
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (uiState.customPixelPack.enabled) "Studio (Custom)" else "Open Studio",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.Black
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFacesGuide,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Faces & Trigger Guide",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
                 }
 
