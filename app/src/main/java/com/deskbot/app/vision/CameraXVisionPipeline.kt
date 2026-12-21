@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
@@ -16,6 +17,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -23,11 +25,13 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Observer
 import com.deskbot.app.core.config.CameraLens
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +42,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Uses `ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST` with `OUTPUT_IMAGE_FORMAT_RGBA_8888`,
  * transforms each frame to upright + preview-mirrored orientation based on live display
  * rotation (including 180-degree `sensorLandscape` flips), and feeds MediaPipe asynchronously.
+ *
+ * Preview binding is decoupled from MediaPipe initialization so a MediaPipe error never
+ * causes a silent black camera screen.
  */
 class CameraXVisionPipeline(
     context: Context,
@@ -64,10 +71,16 @@ class CameraXVisionPipeline(
     private var imageAnalysisUseCase: ImageAnalysis? = null
     private var boundLifecycleOwner: LifecycleOwner? = null
     private var boundPreviewView: PreviewView? = null
+    private var observedPreviewView: PreviewView? = null
     private var faceTracker: MediaPipeFaceTracker? = null
     private var handTracker: HandTrackerAnalyzer? = null
     private var blendshapesEnabled = false
+    private var mediaPipeInitError: String? = null
     private val isReleased = AtomicBoolean(false)
+
+    // Raw ImageAnalysis FPS diagnostics logged every 2 seconds under DeskBotVision
+    private var analysisWindowStartMs = 0L
+    private var analysisFramesInWindow = 0
 
     // 3-slot rotating bitmap ring on the single analysis thread so MediaPipe LIVE_STREAM
     // never reads a buffer currently being overwritten by the next frame.
@@ -75,6 +88,10 @@ class CameraXVisionPipeline(
     private var bitmapPoolIndex = 0
     private val uprightCanvas = Canvas()
     private val transformMatrix = Matrix()
+
+    private val previewStreamObserver = Observer<PreviewView.StreamState> { streamState ->
+        Log.i(TAG, "PreviewStreamState=$streamState (lens=${_activeLens.value.displayLabel})")
+    }
 
     private val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -102,6 +119,8 @@ class CameraXVisionPipeline(
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
 
+        Log.i(TAG, "bind() requested: lens=${lens.displayLabel}, cameraPermissionGranted=$hasCameraPerm")
+
         if (!hasCameraPerm) {
             _pipelineState.value = VisionPipelineState.PermissionRequired
             return
@@ -120,7 +139,7 @@ class CameraXVisionPipeline(
                 } catch (t: Throwable) {
                     Log.e(TAG, "CameraProvider initialization failed", t)
                     _pipelineState.value = VisionPipelineState.Error(
-                        t.message ?: "Unable to open camera"
+                        t.message ?: "Unable to open camera provider"
                     )
                 }
             },
@@ -141,7 +160,11 @@ class CameraXVisionPipeline(
 
     override fun updatePreviewSurface(previewView: PreviewView?) {
         if (boundPreviewView === previewView) return
+        detachStreamObserver()
         boundPreviewView = previewView
+        if (previewView != null) {
+            attachStreamObserver(previewView)
+        }
         if (cameraProvider != null && boundLifecycleOwner != null) {
             bindCameraUseCases()
         }
@@ -161,8 +184,28 @@ class CameraXVisionPipeline(
         handTracker = analyzer
     }
 
+    private fun attachStreamObserver(previewView: PreviewView) {
+        val owner = boundLifecycleOwner ?: return
+        observedPreviewView = previewView
+        mainHandler.post {
+            if (!isReleased.get() && observedPreviewView === previewView) {
+                previewView.previewStreamState.removeObserver(previewStreamObserver)
+                previewView.previewStreamState.observe(owner, previewStreamObserver)
+            }
+        }
+    }
+
+    private fun detachStreamObserver() {
+        val prev = observedPreviewView ?: return
+        observedPreviewView = null
+        mainHandler.post {
+            prev.previewStreamState.removeObserver(previewStreamObserver)
+        }
+    }
+
     private fun ensureFaceTrackerInitialized() {
         if (faceTracker != null) return
+        mediaPipeInitError = null
         val tracker = MediaPipeFaceTracker(
             context = appContext,
             outputBlendshapes = blendshapesEnabled,
@@ -174,14 +217,15 @@ class CameraXVisionPipeline(
             },
             onError = { message ->
                 if (!isReleased.get()) {
+                    mediaPipeInitError = message
                     _pipelineState.value = VisionPipelineState.Error(message)
                 }
             }
         )
         if (!tracker.initialize()) {
-            _pipelineState.value = VisionPipelineState.Error(
-                "Failed to load MediaPipe face_landmarker.task"
-            )
+            val detail = tracker.lastInitError ?: "Failed to load MediaPipe face_landmarker.task"
+            mediaPipeInitError = detail
+            Log.e(TAG, "MediaPipe unavailable ($detail); camera preview will still bind")
             tracker.close()
             return
         }
@@ -191,7 +235,6 @@ class CameraXVisionPipeline(
     private fun bindCameraUseCases() {
         val provider = cameraProvider ?: return
         val owner = boundLifecycleOwner ?: return
-        val tracker = faceTracker ?: return
 
         val lens = _activeLens.value
         val cameraSelector = if (lens == CameraLens.FRONT) {
@@ -201,7 +244,9 @@ class CameraXVisionPipeline(
         }
 
         if (!provider.hasCamera(cameraSelector)) {
-            _pipelineState.value = VisionPipelineState.Error("Selected ${lens.displayLabel} camera unavailable")
+            val msg = "Selected ${lens.displayLabel} camera unavailable"
+            Log.e(TAG, msg)
+            _pipelineState.value = VisionPipelineState.Error(msg)
             return
         }
 
@@ -229,13 +274,14 @@ class CameraXVisionPipeline(
             .build()
             .also { useCase ->
                 useCase.setAnalyzer(analysisExecutor) { imageProxy ->
-                    analyzeFrame(imageProxy, tracker, lens == CameraLens.FRONT)
+                    analyzeFrame(imageProxy, faceTracker, lens == CameraLens.FRONT)
                 }
             }
 
         val surfaceView = boundPreviewView
-        val useCases = mutableListOf<androidx.camera.core.UseCase>(analysis)
+        val useCases = mutableListOf<UseCase>(analysis)
         val preview = if (surfaceView != null) {
+            attachStreamObserver(surfaceView)
             Preview.Builder()
                 .setResolutionSelector(previewResolutionSelector)
                 .setTargetRotation(currentRotation)
@@ -253,10 +299,19 @@ class CameraXVisionPipeline(
             provider.bindToLifecycle(owner, cameraSelector, *useCases.toTypedArray())
             previewUseCase = preview
             imageAnalysisUseCase = analysis
-            _pipelineState.value = VisionPipelineState.Running(
-                activeLens = lens,
-                delegateLabel = tracker.activeDelegateLabel
+            Log.i(
+                TAG,
+                "CameraX bound: lens=${lens.displayLabel}, previewBound=${preview != null}, rotation=$currentRotation, mediaPipe=${faceTracker?.activeDelegateLabel ?: "UNAVAILABLE"}"
             )
+            val initError = mediaPipeInitError
+            _pipelineState.value = if (initError != null) {
+                VisionPipelineState.Error("MediaPipe error: $initError")
+            } else {
+                VisionPipelineState.Running(
+                    activeLens = lens,
+                    delegateLabel = faceTracker?.activeDelegateLabel ?: "NO-MP"
+                )
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to bind CameraX use cases", t)
             _pipelineState.value = VisionPipelineState.Error(t.message ?: "Camera bind failed")
@@ -265,11 +320,14 @@ class CameraXVisionPipeline(
 
     private fun analyzeFrame(
         imageProxy: ImageProxy,
-        tracker: MediaPipeFaceTracker,
+        tracker: MediaPipeFaceTracker?,
         mirrorHorizontally: Boolean
     ) {
         try {
             if (isReleased.get()) return
+            logAnalysisFpsIfNeeded(imageProxy.width, imageProxy.height, imageProxy.imageInfo.rotationDegrees)
+
+            val activeTracker = tracker ?: return
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val rawBitmap = imageProxy.toBitmap()
             val upright = toUprightPreviewBitmap(
@@ -282,7 +340,7 @@ class CameraXVisionPipeline(
             }
 
             val mpImage = BitmapImageBuilder(upright).build()
-            tracker.detectAsync(
+            activeTracker.detectAsync(
                 mpImage = mpImage,
                 frameWidth = upright.width,
                 frameHeight = upright.height,
@@ -293,6 +351,33 @@ class CameraXVisionPipeline(
             Log.e(TAG, "Frame analysis exception", t)
         } finally {
             imageProxy.close()
+        }
+    }
+
+    private fun logAnalysisFpsIfNeeded(width: Int, height: Int, rotationDegrees: Int) {
+        val nowMs = SystemClock.uptimeMillis()
+        if (analysisWindowStartMs == 0L) {
+            analysisWindowStartMs = nowMs
+            analysisFramesInWindow = 1
+            return
+        }
+        analysisFramesInWindow++
+        val elapsedMs = nowMs - analysisWindowStartMs
+        if (elapsedMs >= LOG_INTERVAL_MS) {
+            val fps = (analysisFramesInWindow * 1000f) / elapsedMs.toFloat()
+            Log.i(
+                TAG,
+                String.format(
+                    Locale.US,
+                    "ImageAnalysis stream: %.1f FPS (raw=%dx%d, rot=%ddeg)",
+                    fps,
+                    width,
+                    height,
+                    rotationDegrees
+                )
+            )
+            analysisWindowStartMs = nowMs
+            analysisFramesInWindow = 0
         }
     }
 
@@ -358,6 +443,7 @@ class CameraXVisionPipeline(
 
     override fun release() {
         if (!isReleased.compareAndSet(false, true)) return
+        detachStreamObserver()
         runCatching { displayManager.unregisterDisplayListener(displayListener) }
         mainHandler.post {
             runCatching { cameraProvider?.unbindAll() }
@@ -379,7 +465,8 @@ class CameraXVisionPipeline(
     }
 
     companion object {
-        private const val TAG = "CameraXVisionPipeline"
+        private const val TAG = "DeskBotVision"
+        private const val LOG_INTERVAL_MS = 2_000L
         private const val BITMAP_POOL_SIZE = 3
     }
 }

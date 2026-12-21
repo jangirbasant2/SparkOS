@@ -10,6 +10,7 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import java.io.Closeable
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
@@ -38,6 +39,7 @@ class MediaPipeFaceTracker(
 
     private val lock = Any()
     private val isClosed = AtomicBoolean(false)
+    private val hasReceivedInferenceResult = AtomicBoolean(false)
     private var landmarker: FaceLandmarker? = null
     private var lastSubmittedTimestampMs = 0L
     private val pendingMeta = ConcurrentHashMap<Long, PendingFrameMeta>()
@@ -46,20 +48,29 @@ class MediaPipeFaceTracker(
     private var fpsWindowStartMs = 0L
     private var fpsFrameCount = 0
     private var smoothedFps = 0f
+    private var lastTelemetryLogMs = 0L
 
+    @Volatile
     var activeDelegateLabel: String = "CPU"
+        private set
+
+    @Volatile
+    var lastInitError: String? = null
         private set
 
     fun initialize(): Boolean {
         synchronized(lock) {
             if (isClosed.get()) return false
             closeInternal()
+            hasReceivedInferenceResult.set(false)
+            lastInitError = null
 
             // Try GPU delegate first for low-latency tracking, then fall back cleanly to CPU.
             val gpuAttempt = createLandmarker(Delegate.GPU)
             if (gpuAttempt != null) {
                 landmarker = gpuAttempt
                 activeDelegateLabel = "GPU"
+                Log.i(TAG, "MediaPipe FaceLandmarker initialized successfully (delegate=GPU)")
                 return true
             }
 
@@ -67,9 +78,11 @@ class MediaPipeFaceTracker(
             if (cpuAttempt != null) {
                 landmarker = cpuAttempt
                 activeDelegateLabel = "CPU"
+                Log.i(TAG, "MediaPipe FaceLandmarker initialized successfully (delegate=CPU)")
                 return true
             }
 
+            Log.e(TAG, "MediaPipe FaceLandmarker initialization failed on both GPU and CPU: $lastInitError")
             return false
         }
     }
@@ -94,15 +107,39 @@ class MediaPipeFaceTracker(
                 }
                 .setErrorListener { error ->
                     val message = error.message ?: "MediaPipe inference error"
-                    Log.e(TAG, message, error)
-                    onError(message)
+                    Log.e(TAG, "MediaPipe runtime error (delegate=$delegate): $message", error)
+                    // Some devices succeed creating GPU delegate but fail at first GPU graph execution;
+                    // automatically fall back to CPU if no frames have succeeded yet.
+                    if (delegate == Delegate.GPU && !hasReceivedInferenceResult.get() && !isClosed.get()) {
+                        if (fallbackToCpu()) {
+                            return@setErrorListener
+                        }
+                    }
+                    onError("MediaPipe ($delegate): $message")
                 }
                 .build()
 
             FaceLandmarker.createFromOptions(context.applicationContext, options)
         } catch (t: Throwable) {
+            lastInitError = "${t::class.java.simpleName}: ${t.message}"
             Log.w(TAG, "Failed to initialize FaceLandmarker with delegate=$delegate", t)
             null
+        }
+    }
+
+    private fun fallbackToCpu(): Boolean {
+        synchronized(lock) {
+            if (isClosed.get() || activeDelegateLabel == "CPU") return false
+            Log.w(TAG, "Falling back from GPU delegate to CPU delegate after runtime GPU error")
+            closeInternal()
+            val cpuAttempt = createLandmarker(Delegate.CPU)
+            if (cpuAttempt != null) {
+                landmarker = cpuAttempt
+                activeDelegateLabel = "CPU"
+                Log.i(TAG, "MediaPipe FaceLandmarker recovered on CPU delegate")
+                return true
+            }
+            return false
         }
     }
 
@@ -146,98 +183,121 @@ class MediaPipeFaceTracker(
                 currentLandmarker.detectAsync(mpImage, monotonicTs)
             } catch (t: Throwable) {
                 pendingMeta.remove(monotonicTs)
-                Log.e(TAG, "detectAsync failed", t)
+                Log.e(TAG, "MediaPipe detectAsync failed", t)
             }
         }
     }
 
     private fun handleResult(result: FaceLandmarkerResult, input: MPImage) {
         if (isClosed.get()) return
+        hasReceivedInferenceResult.set(true)
 
-        val ts = result.timestampMs()
-        val meta = pendingMeta.remove(ts)
-        val latencyMs = if (meta != null) {
-            ((SystemClock.elapsedRealtimeNanos() - meta.submitTimeNs) / 1_000_000L).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-
-        val fps = updateFps(SystemClock.uptimeMillis())
-        val rawFaces = result.faceLandmarks()
-        val blendshapesOpt = result.faceBlendshapes()
-
-        val builtFaces = ArrayList<FaceDetectionData>(rawFaces.size)
-        for (i in rawFaces.indices) {
-            val landmarks = rawFaces[i]
-            if (landmarks.isEmpty()) continue
-
-            val points = ArrayList<NormalizedPoint>(landmarks.size)
-            for (lm in landmarks) {
-                points.add(NormalizedPoint(lm.x().coerceIn(0f, 1f), lm.y().coerceIn(0f, 1f)))
-            }
-
-            val box = CoordinateMapper.computeFaceBoundingBox(points) ?: continue
-            val center = NormalizedPoint(box.centerX, box.centerY)
-
-            val keyPoints = buildList {
-                // Nose tip, left eye outer, right eye outer, mouth center
-                for (idx in KEY_LANDMARK_INDICES) {
-                    if (idx < points.size) add(points[idx])
-                }
-            }
-
-            val ovalOutline = buildList {
-                for (idx in FACE_OVAL_INDICES) {
-                    if (idx < points.size) add(points[idx])
-                }
-            }
-
-            val blendshapeMap = if (outputBlendshapes && blendshapesOpt.isPresent && i < blendshapesOpt.get().size) {
-                blendshapesOpt.get()[i].associate { it.categoryName() to it.score() }
+        try {
+            val ts = result.timestampMs()
+            val meta = pendingMeta.remove(ts)
+            val latencyMs = if (meta != null) {
+                ((SystemClock.elapsedRealtimeNanos() - meta.submitTimeNs) / 1_000_000L).coerceAtLeast(0L)
             } else {
-                emptyMap()
+                0L
             }
 
-            builtFaces.add(
-                FaceDetectionData(
-                    id = i,
-                    boundingBox = box,
-                    center = center,
-                    keyPoints = keyPoints,
-                    ovalOutline = ovalOutline,
-                    blendshapes = blendshapeMap
+            val nowMs = SystemClock.uptimeMillis()
+            val fps = updateFps(nowMs)
+            val rawFaces = result.faceLandmarks()
+            val blendshapesOpt = result.faceBlendshapes()
+
+            val builtFaces = ArrayList<FaceDetectionData>(rawFaces.size)
+            for (i in rawFaces.indices) {
+                val landmarks = rawFaces[i]
+                if (landmarks.isEmpty()) continue
+
+                val points = ArrayList<NormalizedPoint>(landmarks.size)
+                for (lm in landmarks) {
+                    points.add(NormalizedPoint(lm.x().coerceIn(0f, 1f), lm.y().coerceIn(0f, 1f)))
+                }
+
+                val box = CoordinateMapper.computeFaceBoundingBox(points) ?: continue
+                val center = NormalizedPoint(box.centerX, box.centerY)
+
+                val keyPoints = buildList {
+                    for (idx in KEY_LANDMARK_INDICES) {
+                        if (idx < points.size) add(points[idx])
+                    }
+                }
+
+                val ovalOutline = buildList {
+                    for (idx in FACE_OVAL_INDICES) {
+                        if (idx < points.size) add(points[idx])
+                    }
+                }
+
+                val blendshapeMap = if (outputBlendshapes && blendshapesOpt.isPresent && i < blendshapesOpt.get().size) {
+                    blendshapesOpt.get()[i].associate { it.categoryName() to it.score() }
+                } else {
+                    emptyMap()
+                }
+
+                builtFaces.add(
+                    FaceDetectionData(
+                        id = i,
+                        boundingBox = box,
+                        center = center,
+                        keyPoints = keyPoints,
+                        ovalOutline = ovalOutline,
+                        blendshapes = blendshapeMap
+                    )
+                )
+            }
+
+            // Put the largest/foreground face first so primaryFace is consistent across frames.
+            val primaryIdx = CoordinateMapper.selectPrimaryFaceIndex(builtFaces.map { it.boundingBox })
+            val orderedFaces = if (primaryIdx > 0) {
+                buildList(builtFaces.size) {
+                    add(builtFaces[primaryIdx])
+                    builtFaces.forEachIndexed { idx, face -> if (idx != primaryIdx) add(face) }
+                }
+            } else {
+                builtFaces
+            }
+
+            val telemetry = CoordinateMapper.computeTelemetry(
+                primaryFace = orderedFaces.firstOrNull(),
+                faceCount = orderedFaces.size,
+                fps = fps,
+                inferenceLatencyMs = latencyMs,
+                timestampMs = ts
+            )
+
+            if (nowMs - lastTelemetryLogMs >= LOG_INTERVAL_MS) {
+                lastTelemetryLogMs = nowMs
+                Log.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "MediaPipe inference (%s): faces=%d, offsetX=%+.3f, offsetY=%+.3f, scale=%.3f, mpFps=%.1f, latency=%dms",
+                        activeDelegateLabel,
+                        telemetry.faceCount,
+                        telemetry.offsetX,
+                        telemetry.offsetY,
+                        telemetry.faceScale,
+                        telemetry.fps,
+                        telemetry.inferenceLatencyMs
+                    )
+                )
+            }
+
+            onResult(
+                VisionResult(
+                    faces = orderedFaces,
+                    telemetry = telemetry,
+                    frameWidth = meta?.frameWidth ?: input.width,
+                    frameHeight = meta?.frameHeight ?: input.height,
+                    isMirrored = meta?.isMirrored ?: false
                 )
             )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed handling FaceLandmarkerResult", t)
         }
-
-        // Put the largest/foreground face first so primaryFace is consistent across frames.
-        val primaryIdx = CoordinateMapper.selectPrimaryFaceIndex(builtFaces.map { it.boundingBox })
-        val orderedFaces = if (primaryIdx > 0) {
-            buildList(builtFaces.size) {
-                add(builtFaces[primaryIdx])
-                builtFaces.forEachIndexed { idx, face -> if (idx != primaryIdx) add(face) }
-            }
-        } else {
-            builtFaces
-        }
-
-        val telemetry = CoordinateMapper.computeTelemetry(
-            primaryFace = orderedFaces.firstOrNull(),
-            faceCount = orderedFaces.size,
-            fps = fps,
-            inferenceLatencyMs = latencyMs,
-            timestampMs = ts
-        )
-
-        onResult(
-            VisionResult(
-                faces = orderedFaces,
-                telemetry = telemetry,
-                frameWidth = meta?.frameWidth ?: input.width,
-                frameHeight = meta?.frameHeight ?: input.height,
-                isMirrored = meta?.isMirrored ?: false
-            )
-        )
     }
 
     private fun updateFps(nowMs: Long): Float {
@@ -281,12 +341,13 @@ class MediaPipeFaceTracker(
     }
 
     companion object {
-        private const val TAG = "MediaPipeFaceTracker"
+        private const val TAG = "DeskBotVision"
+        private const val LOG_INTERVAL_MS = 2_000L
         const val MODEL_ASSET_PATH = "face_landmarker.task"
 
         private val KEY_LANDMARK_INDICES = intArrayOf(
             1,   // Nose tip
-            33,  // Right/left eye outer corner
+            33,  // Left/right eye outer corner
             263, // Opposite eye outer corner
             13   // Upper lip center
         )

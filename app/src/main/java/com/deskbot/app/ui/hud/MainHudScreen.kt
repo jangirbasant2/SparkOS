@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
@@ -111,6 +112,18 @@ fun MainHudScreen(
                 .safeDrawingPadding()
                 .padding(14.dp)
         )
+
+        // Visible runtime error banner if camera or MediaPipe encounters an error
+        val errorState = uiState.pipelineState as? VisionPipelineState.Error
+        if (errorState != null) {
+            VisionErrorBanner(
+                message = errorState.message,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 60.dp, start = 20.dp, end = 90.dp)
+            )
+        }
 
         // Bottom-left telemetry panel when preview is visible and telemetry enabled
         if (uiState.permissions.cameraGranted &&
@@ -439,6 +452,34 @@ private fun HudRailButton(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (highlighted) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun VisionErrorBanner(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xE63B0D10))
+            .border(1.5.dp, DeskBotColors.CoralError, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.ErrorOutline,
+            contentDescription = "Vision Error",
+            tint = DeskBotColors.CoralError,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White
         )
     }
 }

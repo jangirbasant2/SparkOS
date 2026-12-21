@@ -2,6 +2,13 @@
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
 
+# MediaPipe Graph.<clinit> uses Flogger FluentLogger.forEnclosingClass(), which
+# inspects JVM stack frames by exact class name; R8 obfuscation/inlining breaks it.
+-keep class com.google.common.flogger.** { *; }
+-keepclassmembers class com.google.common.flogger.** { *; }
+-dontwarn com.google.common.flogger.**
+-dontwarn dalvik.system.VMStack
+
 -keep class com.google.protobuf.** { *; }
 -dontwarn com.google.protobuf.**
 
