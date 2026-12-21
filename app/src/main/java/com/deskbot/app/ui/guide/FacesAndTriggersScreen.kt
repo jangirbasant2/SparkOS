@@ -30,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,7 +55,7 @@ import com.deskbot.app.ui.theme.DeskBotColors
 import com.deskbot.app.vision.gestures.FingerGunTarget
 
 /**
- * Scrollable landscape visual reference of every DeskBot pixel-art expression,
+ * Scrollable landscape visual reference of every Spark pixel-art expression,
  * its exact trigger condition, priority rank, live active status banner, and 3-second test preview.
  */
 @Composable
@@ -66,6 +67,7 @@ fun FacesAndTriggersScreen(
     customPack: CustomPixelPack,
     onFrameTick: (Long) -> Unit,
     onPreviewExpression: (AvatarExpressionSpec) -> Unit,
+    onOpenFreeMixStudio: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -109,20 +111,28 @@ fun FacesAndTriggersScreen(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
-                    Text("DESKBOT // FACES & TRIGGER GUIDE", style = MaterialTheme.typography.titleMedium)
+                    Text("SPARK // FACES & TRIGGER GUIDE", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "ALL ${AvatarExpressionCatalog.entries.size} EXPRESSIONS · PRIORITY ORDER & LIVE PREVIEW",
+                        "ALL ${AvatarExpressionCatalog.entries.size} PRESETS + UNLIMITED COMPOSED FACES · LIVE PREVIEW",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
                 }
             }
 
-            Text(
-                text = if (resolvedState.followFaceOnScreen) "GAZE: FOLLOW" else "CENTER LOCKED (MOTOR READY)",
-                style = MaterialTheme.typography.labelSmall,
-                color = DeskBotColors.LimeTrack
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(onClick = onOpenFreeMixStudio) {
+                    Text("Free-Mix Composer", style = MaterialTheme.typography.labelSmall)
+                }
+                Text(
+                    text = if (resolvedState.followFaceOnScreen) "GAZE: FOLLOW" else "CENTER LOCKED (MOTOR READY)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DeskBotColors.LimeTrack
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))

@@ -26,6 +26,7 @@ interface SettingsRepository {
     fun setFollowFaceOnScreen(enabled: Boolean)
     fun setAllowAiEmotionControl(enabled: Boolean)
     fun setPlayRetroReactionSfx(enabled: Boolean)
+    fun setCameraSensorEnabled(enabled: Boolean)
 
     fun setShowCameraOverlay(enabled: Boolean)
     fun setShowMotorTelemetry(enabled: Boolean)
@@ -100,6 +101,11 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     override fun setPlayRetroReactionSfx(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_PLAY_RETRO_REACTION_SFX, enabled) }
         _settings.update { it.copy(playRetroReactionSfx = enabled) }
+    }
+
+    override fun setCameraSensorEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_CAMERA_SENSOR_ENABLED, enabled) }
+        _settings.update { it.copy(cameraSensorEnabled = enabled) }
     }
 
     override fun setShowCameraOverlay(enabled: Boolean) {
@@ -225,6 +231,7 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
             followFaceOnScreen = prefs.getBoolean(KEY_FOLLOW_FACE_ON_SCREEN, false),
             allowAiEmotionControl = prefs.getBoolean(KEY_ALLOW_AI_EMOTION_CONTROL, true),
             playRetroReactionSfx = prefs.getBoolean(KEY_PLAY_RETRO_REACTION_SFX, true),
+            cameraSensorEnabled = prefs.getBoolean(KEY_CAMERA_SENSOR_ENABLED, true),
             showCameraOverlay = displayMode == DisplayMode.CAMERA_DEBUG,
             showMotorTelemetry = prefs.getBoolean(KEY_SHOW_MOTOR_TELEMETRY, true),
             showFaceContours = prefs.getBoolean(KEY_SHOW_FACE_CONTOURS, true),
@@ -278,7 +285,7 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     }
 
     companion object {
-        private const val TAG = "DeskBotSettings"
+        private const val TAG = "SparkSettings"
         private const val PREFS_FILE_NAME = "deskbot_secure_prefs"
         private const val KEY_DISPLAY_MODE = "display_mode"
         private const val KEY_AVATAR_PALETTE = "avatar_palette"
@@ -286,6 +293,7 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         private const val KEY_FOLLOW_FACE_ON_SCREEN = "follow_face_on_screen"
         private const val KEY_ALLOW_AI_EMOTION_CONTROL = "allow_ai_emotion_control"
         private const val KEY_PLAY_RETRO_REACTION_SFX = "play_retro_reaction_sfx"
+        private const val KEY_CAMERA_SENSOR_ENABLED = "camera_sensor_enabled"
         private const val KEY_SHOW_CAMERA_OVERLAY = "show_camera_overlay"
         private const val KEY_SHOW_MOTOR_TELEMETRY = "show_motor_telemetry"
         private const val KEY_SHOW_FACE_CONTOURS = "show_face_contours"

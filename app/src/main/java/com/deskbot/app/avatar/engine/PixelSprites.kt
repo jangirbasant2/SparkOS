@@ -854,9 +854,175 @@ object PixelSprites {
         )
     )
 
+    // ---- Phase 5.5 Additional Eye & Mouth Primitives ----
+
+    val eyeSpiral: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "..############..",
+            ".##############.",
+            ".###........###.",
+            ".##..######..##.",
+            ".##.##....##.##.",
+            ".##.##.##.##.##.",
+            ".##.##....##.##.",
+            ".##..####.##.##.",
+            ".###........##..",
+            "..###########...",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthCatW: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "..##...##...##..",
+            "..###.####.###..",
+            "...####..####...",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthTongueOut: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            ".##############.",
+            "..####AAAA####..",
+            "...##AAAAAA##...",
+            ".....AAAAAA.....",
+            ".....AAAAAA.....",
+            "......AAAA......",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthSmallDot: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            "................",
+            "......####......",
+            "......#WW#......",
+            "......####......",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthYawn: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "....########....",
+            "...###....###...",
+            "..##........##..",
+            "..##........##..",
+            "..##...AA...##..",
+            "..##..AAAA..##..",
+            "...###AAAA###...",
+            "....########....",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
+    val mouthPout: PixelStamp16x16 = parse16x16(
+        listOf(
+            "................",
+            "................",
+            "................",
+            ".....######.....",
+            "...##########...",
+            "....##....##....",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+    )
+
     val defaultCustomEyeLeft: PixelStamp16x16 = eyeIdle
     val defaultCustomEyeRight: PixelStamp16x16 = eyeIdle
     val defaultCustomMouth: PixelStamp16x16 = mouthClosedIdle
+
+    fun eyeForPrimitive(
+        primitive: EyePrimitive,
+        isRightEye: Boolean,
+        animPhase: Int = 0
+    ): PixelStamp16x16 = when (primitive) {
+        EyePrimitive.NORMAL, EyePrimitive.LOOK_LEFT, EyePrimitive.LOOK_RIGHT -> eyeIdle
+        EyePrimitive.HAPPY_ARC -> eyeHappy
+        EyePrimitive.WIDE -> eyeSurprised
+        EyePrimitive.SQUINT -> eyePlayfulOpen
+        EyePrimitive.WINK -> if (isRightEye) eyePlayfulWink else eyePlayfulWink.mirroredHorizontally()
+        EyePrimitive.ANGRY_SLANT -> if (isRightEye) eyeGrumpyLeft.mirroredHorizontally() else eyeGrumpyLeft
+        EyePrimitive.SAD_DROOP -> if (isRightEye) eyeEmpathetic.mirroredHorizontally() else eyeEmpathetic
+        EyePrimitive.HEART -> eyeHeart
+        EyePrimitive.STAR -> eyeStarstruck
+        EyePrimitive.SHADES -> if (isRightEye) eyeCoolShadesLeft.mirroredHorizontally() else eyeCoolShadesLeft
+        EyePrimitive.SLEEPY -> eyeSleepy
+        EyePrimitive.X_DAMAGED -> if (animPhase % 2 == 0) eyeShotDamagedX else eyeCross
+        EyePrimitive.CURIOUS_RAISED -> if (isRightEye) eyeCuriousRaised.mirroredHorizontally() else eyeCuriousRaised
+        EyePrimitive.SPIRAL -> if (animPhase % 2 == 0) eyeSpiral else eyeSpiral.mirroredHorizontally()
+    }
+
+    fun mouthForPrimitive(primitive: MouthPrimitive): PixelStamp16x16 = when (primitive) {
+        MouthPrimitive.NEUTRAL -> mouthClosedIdle
+        MouthPrimitive.SMILE -> mouthHappySmile
+        MouthPrimitive.BIG_GRIN -> mouthStarstruckGrin
+        MouthPrimitive.SMIRK_LEFT -> mouthPlayfulSmirk.mirroredHorizontally()
+        MouthPrimitive.SMIRK_RIGHT -> mouthPlayfulSmirk
+        MouthPrimitive.FROWN -> mouthGrumpyStern
+        MouthPrimitive.OPEN_O -> mouthSurprisedO
+        MouthPrimitive.CAT_W -> mouthCatW
+        MouthPrimitive.ZIGZAG -> mouthGlitchZigzag
+        MouthPrimitive.TONGUE_OUT -> mouthTongueOut
+        MouthPrimitive.FLAT -> mouthSleepyFlat
+        MouthPrimitive.SMALL_DOT -> mouthSmallDot
+        MouthPrimitive.YAWN -> mouthYawn
+        MouthPrimitive.POUT -> mouthPout
+    }
 
     fun eyesForExpression(
         expression: AvatarFaceExpression,

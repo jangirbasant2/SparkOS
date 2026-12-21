@@ -1,7 +1,9 @@
 package com.deskbot.app.voice.bridge
 
 import com.deskbot.app.avatar.engine.AvatarResolvedState
+import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
+import com.deskbot.app.memory.SparkMemoryManager
 import com.deskbot.app.vision.VisionResult
 import com.deskbot.app.vision.gestures.BuiltInGesture
 import com.deskbot.app.vision.gestures.CustomGestureRepository
@@ -70,7 +72,8 @@ class PendingUnknownGestureCache(
 }
 
 /**
- * Pure Kotlin executor mapping Gemini Live `toolCall` invocations to local DeskBot capabilities
+ * Pure Kotlin executor mapping Gemini Live `toolCall` invocations to local Spark capabilities
+ * (composable pixel face, long-term memory, vision state, host phone/screen control, overlay minimize/maximize)
  * and generating exact `toolResponse` JSON payloads.
  */
 class VoiceToolHandler(
@@ -82,8 +85,14 @@ class VoiceToolHandler(
     private val isPhoneControlEnabled: () -> Boolean = { true },
     private val avatarStateProvider: () -> AvatarResolvedState = { AvatarResolvedState() },
     private val onSetAiEmotion: (String, Float?) -> Boolean = { _, _ -> false },
+    private val onComposeFace: (ComposedFaceSpec, Float?) -> Boolean = { _, _ -> false },
     private val onSetAvatarExpression: (String) -> Boolean = { false },
     private val onSetAvatarPalette: (String) -> Boolean = { false },
+    private val memoryManager: SparkMemoryManager? = null,
+    private val onStartFreshSession: () -> Unit = {},
+    private val onPushLiveScreenFrame: (ByteArray) -> Boolean = { false },
+    private val onMinimizeSpark: () -> Boolean = { false },
+    private val onMaximizeSpark: () -> Boolean = { false },
     private val onVoiceEvent: (VoiceEvent) -> Unit = {}
 ) {
     data class ToolExecutionResult(
@@ -93,6 +102,7 @@ class VoiceToolHandler(
 
     fun execute(call: LiveFunctionCall, nowMs: Long): ToolExecutionResult {
         val responseObj = when (call.name) {
+            "compose_face" -> handleComposeFace(call)
             "save_custom_gesture" -> handleSaveCustomGesture(call, nowMs)
             "get_live_vision_state" -> handleGetLiveVisionState()
             "list_known_gestures" -> handleListKnownGestures()
@@ -100,6 +110,11 @@ class VoiceToolHandler(
             "set_bot_emotion" -> handleSetBotEmotion(call)
             "set_avatar_expression" -> handleSetAvatarExpression(call)
             "set_avatar_palette" -> handleSetAvatarPalette(call)
+            "remember_fact" -> handleRememberFact(call)
+            "search_memory" -> handleSearchMemory(call)
+            "start_fresh_session" -> handleStartFreshSession()
+            "minimize_spark" -> handleMinimizeSpark()
+            "maximize_spark" -> handleMaximizeSpark()
             "get_phone_status",
             "control_volume",
             "control_media",
@@ -107,7 +122,13 @@ class VoiceToolHandler(
             "set_screen_brightness",
             "open_installed_app",
             "set_timer_or_alarm",
-            "phone_navigate" -> executeHostPhoneTool(call)
+            "phone_navigate",
+            "read_screen_ui",
+            "see_current_screen",
+            "click_element",
+            "tap_screen",
+            "swipe_screen",
+            "type_text" -> executeHostPhoneTool(call)
             else -> JSONObject()
                 .put("status", "error")
                 .put("message", "Unknown tool: ${call.name}")
@@ -129,9 +150,95 @@ class VoiceToolHandler(
         )
     }
 
+    private fun handleComposeFace(call: LiveFunctionCall): JSONObject {
+        val left = argString(call, "left_eye")
+        val right = argString(call, "right_eye")
+        val mouth = argString(call, "mouth")
+        val effect = argString(call, "effect")
+        val durationSec = argFloat(call, "duration_sec")?.coerceIn(1.5f, 10.0f)
+
+        val spec = ComposedFaceSpec.parse(left, right, mouth, effect.takeIf { it.isNotEmpty() })
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Invalid face primitives: left='$left', right='$right', mouth='$mouth', effect='$effect'")
+
+        val applied = onComposeFace(spec, durationSec)
+        return if (applied) {
+            JSONObject()
+                .put("status", "ok")
+                .put("left_eye", spec.leftEye.name)
+                .put("right_eye", spec.rightEye.name)
+                .put("mouth", spec.mouth.name)
+                .put("effect", spec.effect.name)
+                .put("duration_sec", (durationSec ?: 5.0f).toDouble())
+        } else {
+            JSONObject()
+                .put("status", "error")
+                .put("message", "AI emotion control is disabled in Settings.")
+        }
+    }
+
+    private fun handleRememberFact(call: LiveFunctionCall): JSONObject {
+        val mgr = memoryManager
+            ?: return JSONObject().put("status", "error").put("message", "SparkMemoryManager unavailable.")
+        val category = argString(call, "category").ifBlank { "GENERAL" }
+        val fact = argString(call, "fact")
+        if (fact.isEmpty()) {
+            return JSONObject().put("status", "error").put("message", "Fact text cannot be empty.")
+        }
+        val saved = mgr.rememberFact(category, fact)
+            ?: return JSONObject().put("status", "error").put("message", "Failed saving fact.")
+        return JSONObject()
+            .put("status", "saved")
+            .put("id", saved.id)
+            .put("category", saved.category)
+            .put("fact", saved.fact)
+    }
+
+    private fun handleSearchMemory(call: LiveFunctionCall): JSONObject {
+        val mgr = memoryManager
+            ?: return JSONObject().put("status", "error").put("message", "SparkMemoryManager unavailable.")
+        val query = argString(call, "query")
+        val res = mgr.searchMemory(query)
+        val factsArr = JSONArray()
+        for (f in res.matchingFacts) {
+            factsArr.put(JSONObject().put("category", f.category).put("fact", f.fact))
+        }
+        return JSONObject()
+            .put("status", "ok")
+            .put("query", res.query)
+            .put("facts", factsArr)
+            .put("history_excerpts", JSONArray(res.historyExcerpts))
+            .put("session_excerpts", JSONArray(res.sessionExcerpts))
+    }
+
+    private fun handleStartFreshSession(): JSONObject {
+        onStartFreshSession()
+        return JSONObject()
+            .put("status", "ok")
+            .put("mode", "fresh_start")
+            .put("message", "Single-session Fresh Start initiated; permanent memory on disk remains untouched.")
+    }
+
+    private fun handleMinimizeSpark(): JSONObject {
+        val ok = onMinimizeSpark()
+        return if (ok) {
+            JSONObject().put("status", "ok").put("minimized", true)
+        } else {
+            JSONObject()
+                .put("status", "overlay_permission_required")
+                .put("message", "Display Over Other Apps permission is needed to float over other apps. Enable it in Spark Settings -> Phone Control Permissions.")
+        }
+    }
+
+    private fun handleMaximizeSpark(): JSONObject {
+        val ok = onMaximizeSpark()
+        return JSONObject().put("status", "ok").put("maximized", ok)
+    }
+
     private fun handleSaveCustomGesture(call: LiveFunctionCall, nowMs: Long): JSONObject {
-        val rawName = (call.args["name"] as? String).orEmpty().trim()
-        val description = (call.args["description"] as? String).orEmpty().trim()
+        val rawName = argString(call, "name")
+        val description = argString(call, "description")
         if (rawName.isEmpty()) {
             return JSONObject()
                 .put("status", "error")
@@ -161,7 +268,7 @@ class VoiceToolHandler(
         val vision = visionStateProvider()
         val t = vision.telemetry
         val avatar = avatarStateProvider()
-        return JSONObject()
+        val json = JSONObject()
             .put("tracking_mode", t.trackingMode.hudLabel)
             .put("recognized_user", t.recognizedFace.displayLabel)
             .put("is_known_user", t.recognizedFace.isKnown)
@@ -179,6 +286,10 @@ class VoiceToolHandler(
             .put("fps", t.fps.toDouble())
             .put("current_avatar_expression", avatar.activeSpecId)
             .put("avatar_trigger_reason", avatar.activeReason)
+        avatar.composedFace?.let { composed ->
+            json.put("composed_face", composed.summaryLabel())
+        }
+        return json
     }
 
     private fun handleListKnownGestures(): JSONObject {
@@ -268,7 +379,7 @@ class VoiceToolHandler(
         if (!isPhoneControlEnabled()) {
             return JSONObject()
                 .put("status", "disabled")
-                .put("message", "Local phone control is turned off in DeskBot Settings.")
+                .put("message", "Local phone control is turned off in Spark Settings.")
         }
 
         return when (call.name) {
@@ -297,6 +408,24 @@ class VoiceToolHandler(
             )
             "phone_navigate" -> gateway.phoneNavigateJson(
                 action = argString(call, "action")
+            )
+            "read_screen_ui" -> gateway.readScreenUiJson()
+            "see_current_screen" -> gateway.seeCurrentScreenJson(onPushLiveScreenFrame)
+            "click_element" -> gateway.clickElementJson(
+                index = argInt(call, "index"),
+                textQuery = argString(call, "text_query").takeIf { it.isNotBlank() }
+            )
+            "tap_screen" -> gateway.tapScreenJson(
+                xNorm = argFloat(call, "x_norm") ?: 0.5f,
+                yNorm = argFloat(call, "y_norm") ?: 0.5f
+            )
+            "swipe_screen" -> gateway.swipeScreenJson(
+                direction = argString(call, "direction"),
+                distanceRatio = argFloat(call, "distance_ratio")
+            )
+            "type_text" -> gateway.typeTextJson(
+                text = argString(call, "text"),
+                submit = call.args["submit"]?.let { argBoolean(call, "submit", defaultValue = false) }
             )
             else -> JSONObject().put("status", "error").put("message", "Unsupported phone tool")
         }

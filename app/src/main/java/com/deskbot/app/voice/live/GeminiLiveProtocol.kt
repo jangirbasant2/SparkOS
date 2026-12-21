@@ -1,6 +1,9 @@
 package com.deskbot.app.voice.live
 
 import com.deskbot.app.avatar.engine.AvatarExpressionCatalog
+import com.deskbot.app.avatar.engine.EyePrimitive
+import com.deskbot.app.avatar.engine.FaceEffectPrimitive
+import com.deskbot.app.avatar.engine.MouthPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -35,19 +38,34 @@ object GeminiLiveProtocol {
     val DEFAULT_SYSTEM_INSTRUCTION: String
         get() = buildDefaultSystemInstruction()
 
-    fun buildDefaultSystemInstruction(): String {
+    fun buildDefaultSystemInstruction(memoryContextBlock: String = ""): String {
         val expressionsCsv = AvatarExpressionCatalog.aiControllableExpressionNames().joinToString(", ")
-        return "You are DeskBot, a warm, grounded, perceptive desktop AI companion living on the user's phone. " +
+        val eyeCsv = EyePrimitive.entries.joinToString(", ") { it.name }
+        val mouthCsv = MouthPrimitive.entries.joinToString(", ") { it.name }
+        val fxCsv = FaceEffectPrimitive.entries.joinToString(", ") { it.name }
+
+        val base = "Your name is Spark. You are a warm, grounded, perceptive desktop AI companion living on the user's phone. " +
             "Speak like a real close friend—natural, witty, concise (1 to 2 short spoken sentences unless asked for detail), " +
             "and never robotic or list-heavy. " +
-            "You have your own expressive pixel-art face. Available expressions: $expressionsCsv. " +
-            "Whenever your reply carries emotion—joking, impressed, teasing, comforting, curious, proud, shy, or surprised—call " +
-            "`set_bot_emotion` to match your face to how you feel. You are also told whenever a physical or gesture animation " +
-            "triggers on your face; stay in character and react naturally. " +
-            "You receive live vision context about presence, facial emotion, and hand gestures, and you can control this Android phone locally via tools. " +
-            "When a social or emotion event arrives: match happy energy warmly, stay calm and supportive (never lecture) if angry, and ALWAYS validate feelings first (never dismiss sadness) if sad. " +
+            "You have full emotional freedom over your pixel-art face. Beyond presets (`set_bot_emotion`: $expressionsCsv), " +
+            "use `compose_face` whenever you want to freely mix any left eye, right eye, mouth, and effect to invent expressive, " +
+            "asymmetric, or playful faces that fit the moment (Eyes: $eyeCsv; Mouths: $mouthCsv; Effects: $fxCsv). " +
+            "You are also told whenever a physical or gesture animation triggers on your face; stay in character and react naturally. " +
+            "You have persistent long-term memory (`remember_fact`, `search_memory`, `start_fresh_session`), local phone/screen control tools " +
+            "(`read_screen_ui`, `see_current_screen`, `click_element`, `tap_screen`, `swipe_screen`, `type_text`, `open_installed_app`, `phone_navigate`), " +
+            "and `minimize_spark` / `maximize_spark`. " +
+            "SAFETY GUARDRAIL: Before performing sensitive or irreversible screen actions (deleting items/accounts, sending money or payments, " +
+            "entering passwords or OTPs, factory settings), ALWAYS ask a quick verbal confirmation first and wait for user approval. " +
+            "When a social or emotion event arrives: match happy energy warmly, stay calm and supportive (never lecture) if angry, " +
+            "and ALWAYS validate feelings first (never dismiss sadness) if sad. " +
             "For proactive check-ins or return greetings, keep it brief with an easy out. When notified of an unknown hand gesture, " +
-            "casually ask what they are doing right now, wait for their answer, and call save_custom_gesture."
+            "casually ask what they are doing right now, wait for their answer, and call `save_custom_gesture`."
+
+        return if (memoryContextBlock.isBlank()) {
+            base
+        } else {
+            "$base\n\n$memoryContextBlock"
+        }
     }
 
     fun buildEndpointUrl(apiKey: String): String {
@@ -85,13 +103,17 @@ object GeminiLiveProtocol {
         val contextWindowCompression = JSONObject()
             .put("slidingWindow", JSONObject())
 
+        val eyeCsv = EyePrimitive.entries.joinToString(", ") { it.name }
+        val mouthCsv = MouthPrimitive.entries.joinToString(", ") { it.name }
+        val fxCsv = FaceEffectPrimitive.entries.joinToString(", ") { it.name }
+
         val declarations = JSONArray()
             .put(
                 JSONObject()
-                    .put("name", "save_custom_gesture")
+                    .put("name", "compose_face")
                     .put(
                         "description",
-                        "Learn and persist the user's currently held unknown hand gesture under a custom label so DeskBot recognizes it immediately on screen."
+                        "Freely mix and match Spark's pixel-art eyes, mouth, and visual effect independently to invent any custom or asymmetric expression."
                     )
                     .put(
                         "parameters",
@@ -100,71 +122,13 @@ object GeminiLiveProtocol {
                             .put(
                                 "properties",
                                 JSONObject()
-                                    .put(
-                                        "name",
-                                        JSONObject()
-                                            .put("type", "STRING")
-                                            .put("description", "Short label for the gesture, e.g. VICTORY SIGN or FINGER GUN")
-                                    )
-                                    .put(
-                                        "description",
-                                        JSONObject()
-                                            .put("type", "STRING")
-                                            .put("description", "Brief description of what the user says the gesture means")
-                                    )
+                                    .put("left_eye", JSONObject().put("type", "STRING").put("description", "Left eye primitive ($eyeCsv)"))
+                                    .put("right_eye", JSONObject().put("type", "STRING").put("description", "Right eye primitive ($eyeCsv)"))
+                                    .put("mouth", JSONObject().put("type", "STRING").put("description", "Mouth primitive ($mouthCsv)"))
+                                    .put("effect", JSONObject().put("type", "STRING").put("description", "Optional effect ($fxCsv)"))
+                                    .put("duration_sec", JSONObject().put("type", "NUMBER").put("description", "Duration in seconds (default 5.0, range 1.5..10.0)"))
                             )
-                            .put("required", JSONArray().put("name").put("description"))
-                    )
-            )
-            .put(
-                JSONObject()
-                    .put("name", "get_live_vision_state")
-                    .put(
-                        "description",
-                        "Read DeskBot's live vision state including recognized person, sustained emotion, expression, attention, active gesture, raised finger counts, and tracking mode."
-                    )
-                    .put(
-                        "parameters",
-                        JSONObject()
-                            .put("type", "OBJECT")
-                            .put("properties", JSONObject())
-                    )
-            )
-            .put(
-                JSONObject()
-                    .put("name", "list_known_gestures")
-                    .put(
-                        "description",
-                        "List all built-in and user-taught custom hand gestures currently known by DeskBot."
-                    )
-                    .put(
-                        "parameters",
-                        JSONObject()
-                            .put("type", "OBJECT")
-                            .put("properties", JSONObject())
-                    )
-            )
-            .put(
-                JSONObject()
-                    .put("name", "set_camera_preview_visible")
-                    .put(
-                        "description",
-                        "Show or hide DeskBot's live camera preview overlay (true = full Camera Debug HUD, false = Pixel-Art Companion Face)."
-                    )
-                    .put(
-                        "parameters",
-                        JSONObject()
-                            .put("type", "OBJECT")
-                            .put(
-                                "properties",
-                                JSONObject().put(
-                                    "visible",
-                                    JSONObject()
-                                        .put("type", "BOOLEAN")
-                                        .put("description", "True to show the camera preview, false to switch back to the pixel-art face")
-                                )
-                            )
-                            .put("required", JSONArray().put("visible"))
+                            .put("required", JSONArray().put("left_eye").put("right_eye").put("mouth"))
                     )
             )
             .put(
@@ -172,7 +136,7 @@ object GeminiLiveProtocol {
                     .put("name", "set_bot_emotion")
                     .put(
                         "description",
-                        "Set DeskBot's autonomous pixel-art face expression while speaking or reacting (${AvatarExpressionCatalog.aiControllableExpressionNames().joinToString(", ")})."
+                        "Set Spark's preset pixel-art face expression while speaking or reacting (${AvatarExpressionCatalog.aiControllableExpressionNames().joinToString(", ")})."
                     )
                     .put(
                         "parameters",
@@ -199,10 +163,10 @@ object GeminiLiveProtocol {
             )
             .put(
                 JSONObject()
-                    .put("name", "set_avatar_expression")
+                    .put("name", "remember_fact")
                     .put(
                         "description",
-                        "Set DeskBot's animated pixel-art facial expression temporarily (NEUTRAL, HAPPY, EMPATHETIC, SURPRISED, PLAYFUL, FOCUSED, SLEEPY, HEART, SPARKLE, CROSS, CURIOUS, STARSTRUCK, COOL, SHY_BLUSH, WINK, GRUMPY, DROWSY, LOW_BATTERY, CHARGING, GLITCH_ERROR)."
+                        "Persist an important user preference, person, project, routine, or joke directly to SparkMemory on phone storage (works even in Fresh Start)."
                     )
                     .put(
                         "parameters",
@@ -210,22 +174,153 @@ object GeminiLiveProtocol {
                             .put("type", "OBJECT")
                             .put(
                                 "properties",
-                                JSONObject().put(
-                                    "expression",
-                                    JSONObject()
-                                        .put("type", "STRING")
-                                        .put("description", "Expression name such as HAPPY, CURIOUS, STARSTRUCK, COOL, SHY_BLUSH, WINK, GRUMPY, DROWSY, CHARGING, HEART, NEUTRAL")
-                                )
+                                JSONObject()
+                                    .put("category", JSONObject().put("type", "STRING").put("description", "Category e.g. PREFERENCE, PROJECT, PEOPLE, ROUTINE, JOKE, GENERAL"))
+                                    .put("fact", JSONObject().put("type", "STRING").put("description", "Concise durable fact to remember"))
                             )
+                            .put("required", JSONArray().put("category").put("fact"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "search_memory")
+                    .put(
+                        "description",
+                        "Search Spark's long-term stored facts, compressed history, and recent session logs locally on phone storage."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject().put("query", JSONObject().put("type", "STRING").put("description", "Keywords to search for in SparkMemory"))
+                            )
+                            .put("required", JSONArray().put("query"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "start_fresh_session")
+                    .put(
+                        "description",
+                        "Reconnect the current live chat as a clean-slate Fresh Start session without injecting past memory, while keeping saved disk history intact."
+                    )
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "save_custom_gesture")
+                    .put(
+                        "description",
+                        "Learn and persist the user's currently held unknown hand gesture under a custom label so Spark recognizes it immediately on screen."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("name", JSONObject().put("type", "STRING").put("description", "Short label for the gesture, e.g. VICTORY SIGN or SALUTE"))
+                                    .put("description", JSONObject().put("type", "STRING").put("description", "Brief description of what the user says the gesture means"))
+                            )
+                            .put("required", JSONArray().put("name").put("description"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "get_live_vision_state")
+                    .put(
+                        "description",
+                        "Read Spark's live vision state including recognized person, sustained emotion, expression, attention, active gesture, raised finger counts, and active face."
+                    )
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "list_known_gestures")
+                    .put("description", "List all built-in and user-taught custom hand gestures currently known by Spark.")
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_camera_preview_visible")
+                    .put(
+                        "description",
+                        "Show or hide Spark's live camera preview overlay (true = full Camera Debug HUD, false = Pixel-Art Companion Face)."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put("properties", JSONObject().put("visible", JSONObject().put("type", "BOOLEAN").put("description", "True for camera debug HUD, false for pixel-art face")))
+                            .put("required", JSONArray().put("visible"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_avatar_expression")
+                    .put(
+                        "description",
+                        "Set Spark's animated pixel-art facial expression temporarily (NEUTRAL, HAPPY, EMPATHETIC, SURPRISED, PLAYFUL, FOCUSED, SLEEPY, HEART, SPARKLE, CROSS, CURIOUS, STARSTRUCK, COOL, SHY_BLUSH, WINK, GRUMPY, DROWSY, LOW_BATTERY, CHARGING, GLITCH_ERROR)."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put("properties", JSONObject().put("expression", JSONObject().put("type", "STRING").put("description", "Expression name")))
                             .put("required", JSONArray().put("expression"))
                     )
             )
             .put(
                 JSONObject()
                     .put("name", "set_avatar_palette")
+                    .put("description", "Change Spark's pixel-art face color palette (NEON_LIME, CYBER_CYAN, PURE_WHITE, RETRO_AMBER, ARCADE_PINK).")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put("properties", JSONObject().put("palette", JSONObject().put("type", "STRING").put("description", "Palette name")))
+                            .put("required", JSONArray().put("palette"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "minimize_spark")
+                    .put("description", "Minimize Spark into the floating mini pixel-face overlay bubble over other apps.")
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "maximize_spark")
+                    .put("description", "Bring Spark back to full-screen companion view and dismiss the floating overlay.")
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "read_screen_ui")
                     .put(
                         "description",
-                        "Change DeskBot's pixel-art face color palette (NEON_LIME, CYBER_CYAN, PURE_WHITE, RETRO_AMBER, ARCADE_PINK)."
+                        "Inspect the current foreground Android screen UI tree via SparkAccessibilityService (returns package name and up to 60 key elements with id, text, flags, and normalized x/y)."
+                    )
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "see_current_screen")
+                    .put(
+                        "description",
+                        "Capture the phone's current screen image via AccessibilityService.takeScreenshot() (Android 11+) and send it into the active live session so Spark can visually see complex screens."
+                    )
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "click_element")
+                    .put(
+                        "description",
+                        "Click an element from read_screen_ui by element id index or visible text/description query (falls back to coordinate tap if needed)."
                     )
                     .put(
                         "parameters",
@@ -233,23 +328,67 @@ object GeminiLiveProtocol {
                             .put("type", "OBJECT")
                             .put(
                                 "properties",
-                                JSONObject().put(
-                                    "palette",
-                                    JSONObject()
-                                        .put("type", "STRING")
-                                        .put("description", "Palette name: NEON_LIME, CYBER_CYAN, PURE_WHITE, RETRO_AMBER, or ARCADE_PINK")
-                                )
+                                JSONObject()
+                                    .put("index", JSONObject().put("type", "INTEGER").put("description", "Element id index returned by read_screen_ui"))
+                                    .put("text_query", JSONObject().put("type", "STRING").put("description", "Visible text or content description to search and click"))
                             )
-                            .put("required", JSONArray().put("palette"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "tap_screen")
+                    .put("description", "Dispatch a touch tap at normalized (0.0..1.0) screen coordinates on this phone.")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("x_norm", JSONObject().put("type", "NUMBER").put("description", "Normalized X coordinate 0.0..1.0"))
+                                    .put("y_norm", JSONObject().put("type", "NUMBER").put("description", "Normalized Y coordinate 0.0..1.0"))
+                            )
+                            .put("required", JSONArray().put("x_norm").put("y_norm"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "swipe_screen")
+                    .put("description", "Swipe/scroll on the phone screen via Accessibility gesture (UP moves finger bottom-to-top to scroll down).")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("direction", JSONObject().put("type", "STRING").put("description", "UP, DOWN, LEFT, or RIGHT"))
+                                    .put("distance_ratio", JSONObject().put("type", "NUMBER").put("description", "Optional swipe length fraction 0.15..0.85 (default 0.55)"))
+                            )
+                            .put("required", JSONArray().put("direction"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "type_text")
+                    .put("description", "Type text into the currently focused or first editable field on screen, and optionally submit.")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("text", JSONObject().put("type", "STRING").put("description", "Text to insert into the input field"))
+                                    .put("submit", JSONObject().put("type", "BOOLEAN").put("description", "Whether to send IME enter/submit after typing"))
+                            )
+                            .put("required", JSONArray().put("text"))
                     )
             )
             .put(
                 JSONObject()
                     .put("name", "get_phone_status")
-                    .put(
-                        "description",
-                        "Get local host phone status including battery percentage, charging state, media volume percentage, screen brightness percentage, and local time."
-                    )
+                    .put("description", "Get local host phone status including battery percentage, charging state, media volume, brightness, and local time.")
                     .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
             )
             .put(
@@ -263,18 +402,8 @@ object GeminiLiveProtocol {
                             .put(
                                 "properties",
                                 JSONObject()
-                                    .put(
-                                        "action",
-                                        JSONObject()
-                                            .put("type", "STRING")
-                                            .put("description", "One of UP, DOWN, SET, MUTE, UNMUTE")
-                                    )
-                                    .put(
-                                        "percent",
-                                        JSONObject()
-                                            .put("type", "INTEGER")
-                                            .put("description", "Target media volume percent 0..100 when action is SET")
-                                    )
+                                    .put("action", JSONObject().put("type", "STRING").put("description", "UP, DOWN, SET, MUTE, or UNMUTE"))
+                                    .put("percent", JSONObject().put("type", "INTEGER").put("description", "Target media volume percent 0..100 when action is SET"))
                             )
                             .put("required", JSONArray().put("action"))
                     )
@@ -287,15 +416,7 @@ object GeminiLiveProtocol {
                         "parameters",
                         JSONObject()
                             .put("type", "OBJECT")
-                            .put(
-                                "properties",
-                                JSONObject().put(
-                                    "command",
-                                    JSONObject()
-                                        .put("type", "STRING")
-                                        .put("description", "One of PLAY_PAUSE, NEXT, PREVIOUS, STOP")
-                                )
-                            )
+                            .put("properties", JSONObject().put("command", JSONObject().put("type", "STRING").put("description", "PLAY_PAUSE, NEXT, PREVIOUS, or STOP")))
                             .put("required", JSONArray().put("command"))
                     )
             )
@@ -307,13 +428,7 @@ object GeminiLiveProtocol {
                         "parameters",
                         JSONObject()
                             .put("type", "OBJECT")
-                            .put(
-                                "properties",
-                                JSONObject().put(
-                                    "enabled",
-                                    JSONObject().put("type", "BOOLEAN").put("description", "True to turn flashlight on, false for off")
-                                )
-                            )
+                            .put("properties", JSONObject().put("enabled", JSONObject().put("type", "BOOLEAN").put("description", "True for on, false for off")))
                             .put("required", JSONArray().put("enabled"))
                     )
             )
@@ -325,31 +440,19 @@ object GeminiLiveProtocol {
                         "parameters",
                         JSONObject()
                             .put("type", "OBJECT")
-                            .put(
-                                "properties",
-                                JSONObject().put(
-                                    "percent",
-                                    JSONObject().put("type", "INTEGER").put("description", "Brightness percent from 5 to 100")
-                                )
-                            )
+                            .put("properties", JSONObject().put("percent", JSONObject().put("type", "INTEGER").put("description", "Brightness percent from 5 to 100")))
                             .put("required", JSONArray().put("percent"))
                     )
             )
             .put(
                 JSONObject()
                     .put("name", "open_installed_app")
-                    .put("description", "Fuzzy-match and launch an installed app on this phone by name (e.g. Spotify, YouTube, Settings).")
+                    .put("description", "Fuzzy-match and launch an installed app on this phone by name.")
                     .put(
                         "parameters",
                         JSONObject()
                             .put("type", "OBJECT")
-                            .put(
-                                "properties",
-                                JSONObject().put(
-                                    "app_name",
-                                    JSONObject().put("type", "STRING").put("description", "App name to launch on this phone")
-                                )
-                            )
+                            .put("properties", JSONObject().put("app_name", JSONObject().put("type", "STRING").put("description", "App name to launch on this phone")))
                             .put("required", JSONArray().put("app_name"))
                     )
             )
@@ -365,10 +468,7 @@ object GeminiLiveProtocol {
                                 "properties",
                                 JSONObject()
                                     .put("type", JSONObject().put("type", "STRING").put("description", "TIMER or ALARM"))
-                                    .put(
-                                        "seconds_or_hour",
-                                        JSONObject().put("type", "INTEGER").put("description", "Duration in seconds for TIMER, or 0..23 hour for ALARM")
-                                    )
+                                    .put("seconds_or_hour", JSONObject().put("type", "INTEGER").put("description", "Seconds for TIMER, or 0..23 hour for ALARM"))
                                     .put("minute", JSONObject().put("type", "INTEGER").put("description", "Minute 0..59 for ALARM"))
                                     .put("label", JSONObject().put("type", "STRING").put("description", "Optional label"))
                             )
@@ -378,20 +478,12 @@ object GeminiLiveProtocol {
             .put(
                 JSONObject()
                     .put("name", "phone_navigate")
-                    .put("description", "Perform global Android navigation on this phone using DeskBot Accessibility Service (requires user opt-in in Settings).")
+                    .put("description", "Perform global Android navigation on this phone using Spark Accessibility Service (HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT).")
                     .put(
                         "parameters",
                         JSONObject()
                             .put("type", "OBJECT")
-                            .put(
-                                "properties",
-                                JSONObject().put(
-                                    "action",
-                                    JSONObject()
-                                        .put("type", "STRING")
-                                        .put("description", "One of HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT")
-                                )
-                            )
+                            .put("properties", JSONObject().put("action", JSONObject().put("type", "STRING").put("description", "HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT")))
                             .put("required", JSONArray().put("action"))
                     )
             )
@@ -429,18 +521,12 @@ object GeminiLiveProtocol {
             .toString()
     }
 
-    /**
-     * Official concurrent live text turn during an active audio stream on `BidiGenerateContent`.
-     */
     fun buildRealtimeTextJson(text: String): String {
         return JSONObject()
             .put("realtimeInput", JSONObject().put("text", text))
             .toString()
     }
 
-    /**
-     * Signals end of buffered audio utterance before injecting a proactive realtime text event.
-     */
     fun buildRealtimeAudioStreamEndJson(): String {
         return JSONObject()
             .put("realtimeInput", JSONObject().put("audioStreamEnd", true))

@@ -169,7 +169,7 @@ class JsonCustomGestureRepository(context: Context) : CustomGestureRepository {
     }
 
     companion object {
-        private const val TAG = "DeskBotVision"
+        private const val TAG = "SparkVision"
         private const val FILE_NAME = "deskbot_custom_gestures.json"
     }
 }

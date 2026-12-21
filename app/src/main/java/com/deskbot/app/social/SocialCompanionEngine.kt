@@ -27,6 +27,7 @@ class SocialCompanionEngine(
     data class EvaluationInput(
         val nowMs: Long,
         val localHourOfDay: Int,
+        val isCameraSensorEnabled: Boolean = true,
         val hasActiveTarget: Boolean,
         val faceScale: Float,
         val targetCenter: NormalizedPoint?,
@@ -132,6 +133,29 @@ class SocialCompanionEngine(
     fun evaluate(input: EvaluationInput): EvaluationResult {
         synchronized(lock) {
             val nowMs = input.nowMs
+
+            if (!input.isCameraSensorEnabled) {
+                presenceState = PresenceState.AWAY_QUIET
+                settleAwayQuietNext = false
+                presentStartedMs = 0L
+                accumulatedPresentMs = 0L
+                absentStartedMs = 0L
+                hasEverBeenPresent = false
+                wasPresentArmed = false
+                wasArmedBeforeLeave = false
+                loggedArmedForCurrentStay = false
+                val offSnap = SocialStateSnapshot(
+                    presenceState = PresenceState.AWAY_QUIET,
+                    presenceHudLabel = "CAM OFF",
+                    sustainedEmotion = EmotionKind.NEUTRAL,
+                    instantEmotion = EmotionKind.NEUTRAL,
+                    presentDurationMs = 0L,
+                    ignoredProactiveCount = ignoredCount,
+                    lastEventType = lastEventType
+                )
+                _state.value = offSnap
+                return EvaluationResult(snapshot = offSnap, trigger = null)
+            }
 
             if (lastConversationActivityMs == 0L) {
                 lastConversationActivityMs = nowMs
@@ -495,7 +519,7 @@ class SocialCompanionEngine(
     }
 
     companion object {
-        private const val TAG = "DeskBotSocial"
+        private const val TAG = "SparkSocial"
         const val MIN_PRESENT_FOR_ABSENCE_MS = 5_000L
         const val BRIEF_DROPOUT_PRESERVE_MS = 1_500L
         const val BRIEF_ABSENCE_LIMIT_MS = 3_500L

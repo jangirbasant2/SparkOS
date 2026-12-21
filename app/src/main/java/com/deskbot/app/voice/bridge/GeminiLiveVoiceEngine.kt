@@ -4,10 +4,12 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
+import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.core.config.SettingsRepository
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
+import com.deskbot.app.memory.SparkMemoryManager
 import com.deskbot.app.social.SocialCompanionEngine
 import com.deskbot.app.vision.TrackingMode
 import com.deskbot.app.vision.VisionPipeline
@@ -20,6 +22,7 @@ import com.deskbot.app.voice.VoiceGesturePromptBridge
 import com.deskbot.app.voice.VoiceLiveSnapshot
 import com.deskbot.app.voice.VoiceState
 import com.deskbot.app.voice.audio.DuplexAudioEngine
+import com.deskbot.app.voice.live.GeminiLiveProtocol
 import com.deskbot.app.voice.live.GeminiLiveWebSocketClient
 import com.deskbot.app.voice.live.LiveServerMessage
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +57,9 @@ class GeminiLiveVoiceEngine(
     private val socialCompanionEngine: SocialCompanionEngine = SocialCompanionEngine(),
     private val phoneControlGateway: HostPhoneControlGateway? = null,
     private val avatarController: DeskBotAvatarController? = null,
+    private val memoryManager: SparkMemoryManager? = null,
+    private val onMinimizeRequested: () -> Boolean = { false },
+    private val onMaximizeRequested: () -> Boolean = { false },
     private val webSocketClient: GeminiLiveWebSocketClient = GeminiLiveWebSocketClient(),
     private val audioEngine: DuplexAudioEngine = DuplexAudioEngine(context)
 ) : VoiceAssistantEngine {
@@ -83,6 +89,15 @@ class GeminiLiveVoiceEngine(
                 }
             }
         },
+        onComposeFace = { spec, durationSec ->
+            if (!settingsRepository.settings.value.allowAiEmotionControl) {
+                false
+            } else {
+                val ms = ((durationSec ?: 5.0f) * 1000f).toLong()
+                avatarController?.triggerComposedFace(spec, durationMs = ms, fromExplicitToolCall = true)
+                true
+            }
+        },
         onSetAvatarExpression = { rawExpr ->
             val parsed = AvatarFaceExpression.fromNameOrAlias(rawExpr)
             if (parsed != null) {
@@ -101,6 +116,18 @@ class GeminiLiveVoiceEngine(
                 false
             }
         },
+        memoryManager = memoryManager,
+        onStartFreshSession = {
+            scope.launch {
+                delay(320L)
+                startSession(freshStart = true)
+            }
+        },
+        onPushLiveScreenFrame = { jpegBytes ->
+            webSocketClient.isReady() && webSocketClient.sendVideoFrame(jpegBytes)
+        },
+        onMinimizeSpark = onMinimizeRequested,
+        onMaximizeSpark = onMaximizeRequested,
         onVoiceEvent = { evt -> _events.tryEmit(evt) }
     )
 
@@ -137,6 +164,8 @@ class GeminiLiveVoiceEngine(
     private var lastNotifiedFaceAnimSpec = ""
     private var lastFaceAnimNoticeMs = 0L
     private val knownGestureReactTimestamps = HashMap<String, Long>()
+    private val turnUserTranscript = StringBuilder()
+    private val turnAssistantTranscript = StringBuilder()
 
     init {
         // Combine WebSocket state + AudioEngine speaking state into a unified VoiceState
@@ -261,7 +290,7 @@ class GeminiLiveVoiceEngine(
         }
     }
 
-    override suspend fun startSession() {
+    override suspend fun startSession(freshStart: Boolean) {
         val currentSettings = settingsRepository.settings.value
         val apiKey = settingsRepository.getGeminiApiKey().trim()
         if (apiKey.isEmpty()) {
@@ -272,11 +301,15 @@ class GeminiLiveVoiceEngine(
         }
 
         stopSession()
+        val memoryContextBlock = memoryManager?.startSession(freshStart = freshStart).orEmpty()
+        val sysInstruction = GeminiLiveProtocol.buildDefaultSystemInstruction(memoryContextBlock)
+
         _liveSnapshot.update {
             it.copy(
                 errorMessage = null,
                 userCaption = "",
                 assistantCaption = "",
+                isFreshStartSession = freshStart,
                 isWaitingForGestureAnswer = false
             )
         }
@@ -304,17 +337,20 @@ class GeminiLiveVoiceEngine(
             }
         )
         if (!audioStarted) {
+            memoryManager?.endSession()
             return
         }
 
         visionPipeline.setVoiceSnapshotEnabled(
-            currentSettings.streamCameraToVoiceAi || currentSettings.askOutLoudOnUnknownGestures
+            currentSettings.cameraSensorEnabled &&
+                (currentSettings.streamCameraToVoiceAi || currentSettings.askOutLoudOnUnknownGestures)
         )
 
         webSocketClient.connect(
             apiKey = apiKey,
             modelId = currentSettings.liveModel.modelId,
             voiceName = currentSettings.assistantVoice.voiceName,
+            systemInstruction = sysInstruction,
             onError = { errMsg ->
                 _liveSnapshot.update { it.copy(errorMessage = errMsg) }
                 _events.tryEmit(VoiceEvent.Error(errMsg))
@@ -326,6 +362,8 @@ class GeminiLiveVoiceEngine(
     }
 
     override suspend fun stopSession() {
+        flushBufferedMemoryTurns()
+        memoryManager?.endSession()
         videoStreamJob?.cancel()
         contextSyncJob?.cancel()
         videoStreamJob = null
@@ -337,6 +375,7 @@ class GeminiLiveVoiceEngine(
         _liveSnapshot.update {
             it.copy(
                 isWaitingForGestureAnswer = false,
+                isFreshStartSession = false,
                 audioLevel = 0f
             )
         }
@@ -372,9 +411,10 @@ class GeminiLiveVoiceEngine(
                 delay(VIDEO_STREAM_INTERVAL_MS)
                 val settings = settingsRepository.settings.value
                 visionPipeline.setVoiceSnapshotEnabled(
-                    settings.streamCameraToVoiceAi || settings.askOutLoudOnUnknownGestures
+                    settings.cameraSensorEnabled &&
+                        (settings.streamCameraToVoiceAi || settings.askOutLoudOnUnknownGestures)
                 )
-                if (settings.streamCameraToVoiceAi && webSocketClient.isReady()) {
+                if (settings.cameraSensorEnabled && settings.streamCameraToVoiceAi && webSocketClient.isReady()) {
                     val jpeg = visionPipeline.captureLatestJpegSnapshot(maxDimension = 512, quality = 65)
                     if (jpeg != null) {
                         webSocketClient.sendVideoFrame(jpeg)
@@ -500,6 +540,7 @@ class GeminiLiveVoiceEngine(
             SocialCompanionEngine.EvaluationInput(
                 nowMs = nowMs,
                 localHourOfDay = localHour,
+                isCameraSensorEnabled = settings.cameraSensorEnabled,
                 hasActiveTarget = t.hasActiveTarget && t.trackingMode != TrackingMode.SEARCHING,
                 faceScale = t.faceScale,
                 targetCenter = vision.primaryFace?.center,
@@ -558,6 +599,10 @@ class GeminiLiveVoiceEngine(
             is LiveServerMessage.InputTranscription -> {
                 Log.i(TAG, "User speech: ${msg.text}")
                 val nowMs = SystemClock.uptimeMillis()
+                synchronized(turnUserTranscript) {
+                    if (turnUserTranscript.isNotEmpty()) turnUserTranscript.append(' ')
+                    turnUserTranscript.append(msg.text.trim())
+                }
                 visionPipeline.onVoiceBangTranscript(msg.text)
                 socialCompanionEngine.recordUserSpoke(nowMs)
                 if (pendingVoiceLatencyStartMs == 0L) {
@@ -567,7 +612,11 @@ class GeminiLiveVoiceEngine(
                 _events.tryEmit(VoiceEvent.TranscriptReceived(msg.text, isFinal = true))
             }
             is LiveServerMessage.OutputTranscription -> {
-                Log.i(TAG, "DeskBot speech: ${msg.text}")
+                Log.i(TAG, "Spark speech: ${msg.text}")
+                synchronized(turnAssistantTranscript) {
+                    if (turnAssistantTranscript.isNotEmpty()) turnAssistantTranscript.append(' ')
+                    turnAssistantTranscript.append(msg.text.trim())
+                }
                 val controller = avatarController
                 if (controller != null && controller.shouldApplyTranscriptSentimentBackup()) {
                     TranscriptSentimentMatcher.match(msg.text)?.let { expr ->
@@ -606,6 +655,7 @@ class GeminiLiveVoiceEngine(
             }
             is LiveServerMessage.TurnComplete -> {
                 loggedResponseAudioForTurn = false
+                flushBufferedMemoryTurns()
                 // Keep captions readable briefly, then fade
                 scheduleCaptionFade()
             }
@@ -614,6 +664,18 @@ class GeminiLiveVoiceEngine(
                 _events.tryEmit(VoiceEvent.Error(msg.message))
             }
         }
+    }
+
+    private fun flushBufferedMemoryTurns() {
+        val mgr = memoryManager ?: return
+        val userText = synchronized(turnUserTranscript) {
+            turnUserTranscript.toString().trim().also { turnUserTranscript.setLength(0) }
+        }
+        val assistantText = synchronized(turnAssistantTranscript) {
+            turnAssistantTranscript.toString().trim().also { turnAssistantTranscript.setLength(0) }
+        }
+        if (userText.isNotEmpty()) mgr.recordTurn("user", userText)
+        if (assistantText.isNotEmpty()) mgr.recordTurn("assistant", assistantText)
     }
 
     private fun updateCaption(isUser: Boolean, chunk: String) {
@@ -643,7 +705,7 @@ class GeminiLiveVoiceEngine(
     }
 
     companion object {
-        private const val TAG = "DeskBotVoice"
+        private const val TAG = "SparkVoice"
         private const val VIDEO_STREAM_INTERVAL_MS = 2_000L // 0.5 FPS low-data stream
         private const val SOCIAL_EVAL_INTERVAL_MS = 500L
         private const val PROACTIVE_MIC_PAUSE_MS = 350L

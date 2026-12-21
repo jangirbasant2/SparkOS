@@ -46,10 +46,12 @@ class DeskBotAvatarController : AvatarController {
     private var manualOverrideUntilMs: Long = 0L
     private var studioPreviewExpression: AvatarFaceExpression? = null
 
-    // Autonomous Gemini Live AI Emotion window (via set_bot_emotion or transcript backup)
+    // Autonomous Gemini Live AI Emotion window (via compose_face, set_bot_emotion or transcript backup)
     private var aiEmotionOverride: AvatarFaceExpression? = null
+    private var aiComposedFaceOverride: ComposedFaceSpec? = null
     private var aiEmotionUntilMs: Long = 0L
     private var lastExplicitAiEmotionAtMs: Long = 0L
+    private var studioComposedPreview: ComposedFaceSpec? = null
 
     // Finger-gun shot timeline (Stage 1 flash -> Stage 2 sparks -> Stage 3 reboot -> 1.5s GRUMPY)
     private var activeShotTarget: FingerGunTarget? = null
@@ -111,6 +113,7 @@ class DeskBotAvatarController : AvatarController {
         val clampedDuration = durationMs.coerceIn(MIN_AI_EMOTION_MS, MAX_AI_EMOTION_MS)
         synchronized(lock) {
             if (!allowAiEmotionControl && !fromExplicitToolCall) return
+            aiComposedFaceOverride = null
             aiEmotionOverride = expression
             aiEmotionUntilMs = nowMs + clampedDuration
             if (fromExplicitToolCall) {
@@ -121,6 +124,39 @@ class DeskBotAvatarController : AvatarController {
             TAG,
             String.format(Locale.US, "AI_EMOTION: %s (%.1fs, explicit=%b)", expression.displayLabel, clampedDuration / 1000f, fromExplicitToolCall)
         )
+    }
+
+    /**
+     * Triggered by Gemini Live `compose_face` tool or Free-Mix Composer live test.
+     */
+    fun triggerComposedFace(
+        spec: ComposedFaceSpec,
+        durationMs: Long = DEFAULT_COMPOSED_FACE_MS,
+        fromExplicitToolCall: Boolean = true,
+        nowMs: Long = SystemClock.uptimeMillis()
+    ) {
+        val clampedDuration = durationMs.coerceIn(MIN_AI_EMOTION_MS, MAX_AI_EMOTION_MS)
+        synchronized(lock) {
+            if (!allowAiEmotionControl && fromExplicitToolCall) return
+            aiEmotionOverride = null
+            aiComposedFaceOverride = spec
+            aiEmotionUntilMs = nowMs + clampedDuration
+            if (fromExplicitToolCall) {
+                lastExplicitAiEmotionAtMs = nowMs
+            }
+        }
+        runCatching {
+            Log.i(
+                TAG,
+                String.format(Locale.US, "COMPOSED_FACE: %s (%.1fs)", spec.summaryLabel(), clampedDuration / 1000f)
+            )
+        }
+    }
+
+    fun setStudioComposedPreview(spec: ComposedFaceSpec?) {
+        synchronized(lock) {
+            studioComposedPreview = spec
+        }
     }
 
     /**
@@ -310,8 +346,9 @@ class DeskBotAvatarController : AvatarController {
                 manualOverrideUntilMs = 0L
             }
 
-            if (aiEmotionOverride != null && nowMs > aiEmotionUntilMs) {
+            if ((aiEmotionOverride != null || aiComposedFaceOverride != null) && nowMs > aiEmotionUntilMs) {
                 aiEmotionOverride = null
+                aiComposedFaceOverride = null
                 aiEmotionUntilMs = 0L
             }
 
@@ -386,7 +423,9 @@ class DeskBotAvatarController : AvatarController {
                 localHourOfDay = cal.get(Calendar.HOUR_OF_DAY),
                 localMinuteOfDay = cal.get(Calendar.MINUTE),
                 aiEmotionOverride = aiEmotionOverride,
+                aiComposedFaceOverride = aiComposedFaceOverride,
                 overrideExpression = activeManualOverride,
+                overrideComposedFace = studioComposedPreview,
                 overrideSpeakingPreview = manualOverrideSpeakingPreview && studioPreviewExpression == null
             )
 
@@ -445,9 +484,10 @@ class DeskBotAvatarController : AvatarController {
     }
 
     companion object {
-        private const val TAG = "DeskBotAvatar"
+        private const val TAG = "SparkAvatar"
         private const val DEFAULT_VOICE_OVERRIDE_MS = 7_500L
         const val DEFAULT_AI_EMOTION_MS = 4_500L
+        const val DEFAULT_COMPOSED_FACE_MS = 5_000L
         const val MIN_AI_EMOTION_MS = 1_500L
         const val MAX_AI_EMOTION_MS = 10_000L
         const val AI_BACKUP_QUIET_WINDOW_MS = 3_000L

@@ -53,10 +53,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarResolvedState
+import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.engine.CustomPixelPack
+import com.deskbot.app.avatar.engine.EyePrimitive
+import com.deskbot.app.avatar.engine.FaceEffectPrimitive
+import com.deskbot.app.avatar.engine.MouthPrimitive
 import com.deskbot.app.avatar.engine.MouthShape
 import com.deskbot.app.avatar.engine.PixelFaceCanvas
-import com.deskbot.app.avatar.engine.PixelSprites
 import com.deskbot.app.avatar.engine.PixelStamp16x16
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_ACCENT
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_EMPTY
@@ -65,6 +68,11 @@ import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PRIMARY
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.ui.theme.DeskBotColors
 import com.deskbot.app.vision.gestures.FingerGunTarget
+
+private enum class StudioModeTab(val label: String) {
+    STAMP_EDITOR("16×16 STAMP EDITOR"),
+    FREE_MIX("FREE-MIX COMPOSER")
+}
 
 private enum class StudioStampSlot(val label: String) {
     LEFT_EYE("LEFT EYE"),
@@ -114,18 +122,35 @@ fun PixelStudioScreen(
     palette: AvatarPalette,
     retroPixelGridEffect: Boolean,
     blinkProgress: Float,
+    initialFreeMixTab: Boolean = false,
     onFrameTick: (Long) -> Unit,
     onSavePack: (CustomPixelPack) -> Unit,
     onResetPack: () -> Unit,
+    onTestComposedFace: (ComposedFaceSpec) -> Unit = {},
     onOpenFacesGuide: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var activeTab by remember(initialFreeMixTab) {
+        mutableStateOf(if (initialFreeMixTab) StudioModeTab.FREE_MIX else StudioModeTab.STAMP_EDITOR)
+    }
     var draftPack by remember(savedPack) { mutableStateOf(savedPack) }
     var activeSlot by remember { mutableStateOf(StudioStampSlot.LEFT_EYE) }
     var brushCell by remember { mutableIntStateOf(CELL_PRIMARY) }
     var selectedPreset by remember { mutableStateOf(StudioPreviewPreset.CUSTOM) }
     var savedBannerVisible by remember { mutableStateOf(false) }
+
+    var freeLeftEye by remember { mutableStateOf(EyePrimitive.CURIOUS_RAISED) }
+    var freeRightEye by remember { mutableStateOf(EyePrimitive.WINK) }
+    var freeMouth by remember { mutableStateOf(MouthPrimitive.CAT_W) }
+    var freeEffect by remember { mutableStateOf(FaceEffectPrimitive.SPARKLES) }
+
+    val composedSpec = ComposedFaceSpec(
+        leftEye = freeLeftEye,
+        rightEye = freeRightEye,
+        mouth = freeMouth,
+        effect = freeEffect
+    )
 
     val activeStamp = when (activeSlot) {
         StudioStampSlot.LEFT_EYE -> draftPack.leftEye
@@ -192,9 +217,9 @@ fun PixelStudioScreen(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
-                    Text("DESKBOT // PIXEL FACE STUDIO", style = MaterialTheme.typography.titleMedium)
+                    Text("SPARK // PIXEL FACE STUDIO", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "16×16 CUSTOM STAMP EDITOR & 64×36 EXPRESSION TESTER",
+                        "16×16 STAMP EDITOR, FREE-MIX COMPOSER & 64×36 PREVIEW",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
@@ -208,45 +233,95 @@ fun PixelStudioScreen(
                 OutlinedButton(onClick = onOpenFacesGuide) {
                     Text("Faces Guide", style = MaterialTheme.typography.labelSmall)
                 }
-                Text("Use Custom Pack", style = MaterialTheme.typography.labelMedium, color = DeskBotColors.TextSecondary)
-                Switch(
-                    checked = draftPack.enabled,
-                    onCheckedChange = { enabled ->
-                        val next = draftPack.copy(enabled = enabled)
-                        draftPack = next
-                        onSavePack(next)
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = DeskBotColors.BlackVoid,
-                        checkedTrackColor = DeskBotColors.LimeTrack
+                if (activeTab == StudioModeTab.STAMP_EDITOR) {
+                    Text("Use Custom Pack", style = MaterialTheme.typography.labelMedium, color = DeskBotColors.TextSecondary)
+                    Switch(
+                        checked = draftPack.enabled,
+                        onCheckedChange = { enabled ->
+                            val next = draftPack.copy(enabled = enabled)
+                            draftPack = next
+                            onSavePack(next)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = DeskBotColors.BlackVoid,
+                            checkedTrackColor = DeskBotColors.LimeTrack
+                        )
                     )
-                )
-                OutlinedButton(
-                    onClick = {
-                        onResetPack()
-                        savedBannerVisible = false
-                        draftPack = CustomPixelPack()
+                    OutlinedButton(
+                        onClick = {
+                            onResetPack()
+                            savedBannerVisible = false
+                            draftPack = CustomPixelPack()
+                        }
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset")
                     }
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Reset")
+                    Button(
+                        onClick = {
+                            val toSave = draftPack.copy(enabled = true)
+                            draftPack = toSave
+                            onSavePack(toSave)
+                            savedBannerVisible = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = DeskBotColors.LimeTrack,
+                            contentColor = DeskBotColors.BlackVoid
+                        )
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (savedBannerVisible) "Saved & Active" else "Save Pack", color = Color.Black)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            freeLeftEye = EyePrimitive.entries.random()
+                            freeRightEye = EyePrimitive.entries.random()
+                            freeMouth = MouthPrimitive.entries.random()
+                            freeEffect = FaceEffectPrimitive.entries.random()
+                        }
+                    ) {
+                        Text("Random Mix", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Button(
+                        onClick = { onTestComposedFace(composedSpec) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = DeskBotColors.LimeTrack,
+                            contentColor = DeskBotColors.BlackVoid
+                        )
+                    ) {
+                        Text("Test on HUD (5s)", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                    }
                 }
-                Button(
-                    onClick = {
-                        val toSave = draftPack.copy(enabled = true)
-                        draftPack = toSave
-                        onSavePack(toSave)
-                        savedBannerVisible = true
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DeskBotColors.LimeTrack,
-                        contentColor = DeskBotColors.BlackVoid
-                    )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Studio Mode Tabs
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            StudioModeTab.entries.forEach { tab ->
+                val selected = tab == activeTab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceDark)
+                        .border(1.dp, if (selected) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable { activeTab = tab }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Check, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (savedBannerVisible) "Saved & Active" else "Save Pack", color = Color.Black)
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
+                    )
                 }
             }
         }
@@ -258,114 +333,157 @@ fun PixelStudioScreen(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Left Pane: 16x16 Interactive Stamp Grid + Brushes
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(DeskBotColors.SurfaceDark)
-                    .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(14.dp))
-                    .padding(12.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (activeTab == StudioModeTab.STAMP_EDITOR) {
+                // Left Pane: 16x16 Interactive Stamp Grid + Brushes
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(DeskBotColors.SurfaceDark)
+                        .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    StudioStampSlot.entries.forEach { slot ->
-                        val selected = slot == activeSlot
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated)
-                                .border(1.dp, if (selected) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
-                                .clickable { activeSlot = slot }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = slot.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
-                            )
-                        }
-                    }
-                }
-
-                // 16x16 Tap/Drag Pixel Canvas + Brush Controls Side-by-Side
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StudioPixelGridCanvas(
-                        stamp = activeStamp,
-                        palette = palette,
-                        onPaintCell = { gx, gy -> paintPixel(gx, gy, brushCell) },
-                        modifier = Modifier
-                            .size(216.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black)
-                            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(10.dp))
-                    )
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("BRUSH", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.TextSecondary)
-                        BrushOptionChip("Primary LED", Color(palette.primaryArgb), brushCell == CELL_PRIMARY) { brushCell = CELL_PRIMARY }
-                        BrushOptionChip("Highlight White", Color(palette.secondaryArgb), brushCell == CELL_HIGHLIGHT) { brushCell = CELL_HIGHLIGHT }
-                        BrushOptionChip("Accent / Blush", Color(palette.blushArgb), brushCell == CELL_ACCENT) { brushCell = CELL_ACCENT }
-                        BrushOptionChip("Eraser (Off)", Color.DarkGray, brushCell == CELL_EMPTY) { brushCell = CELL_EMPTY }
-
-                        if (activeSlot != StudioStampSlot.MOUTH) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
+                        StudioStampSlot.entries.forEach { slot ->
+                            val selected = slot == activeSlot
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated)
+                                    .border(1.dp, if (selected) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { activeSlot = slot }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text("L/R Symmetry", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.TextPrimary)
-                                Switch(
-                                    checked = draftPack.useSymmetryForEyes,
-                                    onCheckedChange = { draftPack = draftPack.copy(useSymmetryForEyes = it) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = DeskBotColors.BlackVoid,
-                                        checkedTrackColor = DeskBotColors.LimeTrack
-                                    )
+                                Text(
+                                    text = slot.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
                                 )
                             }
                         }
+                    }
 
-                        OutlinedButton(
-                            onClick = {
-                                draftPack = when (activeSlot) {
-                                    StudioStampSlot.LEFT_EYE -> if (draftPack.useSymmetryForEyes) {
-                                        draftPack.copy(leftEye = PixelStamp16x16.empty(), rightEye = PixelStamp16x16.empty())
-                                    } else {
-                                        draftPack.copy(leftEye = PixelStamp16x16.empty())
-                                    }
-                                    StudioStampSlot.RIGHT_EYE -> if (draftPack.useSymmetryForEyes) {
-                                        draftPack.copy(leftEye = PixelStamp16x16.empty(), rightEye = PixelStamp16x16.empty())
-                                    } else {
-                                        draftPack.copy(rightEye = PixelStamp16x16.empty())
-                                    }
-                                    StudioStampSlot.MOUTH -> draftPack.copy(mouth = PixelStamp16x16.empty())
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StudioPixelGridCanvas(
+                            stamp = activeStamp,
+                            palette = palette,
+                            onPaintCell = { gx, gy -> paintPixel(gx, gy, brushCell) },
+                            modifier = Modifier
+                                .size(216.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black)
+                                .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        )
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("Clear ${activeSlot.label}", style = MaterialTheme.typography.labelSmall)
+                            Text("BRUSH", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.TextSecondary)
+                            BrushOptionChip("Primary LED", Color(palette.primaryArgb), brushCell == CELL_PRIMARY) { brushCell = CELL_PRIMARY }
+                            BrushOptionChip("Highlight White", Color(palette.secondaryArgb), brushCell == CELL_HIGHLIGHT) { brushCell = CELL_HIGHLIGHT }
+                            BrushOptionChip("Accent / Blush", Color(palette.blushArgb), brushCell == CELL_ACCENT) { brushCell = CELL_ACCENT }
+                            BrushOptionChip("Eraser (Off)", Color.DarkGray, brushCell == CELL_EMPTY) { brushCell = CELL_EMPTY }
+
+                            if (activeSlot != StudioStampSlot.MOUTH) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("L/R Symmetry", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.TextPrimary)
+                                    Switch(
+                                        checked = draftPack.useSymmetryForEyes,
+                                        onCheckedChange = { draftPack = draftPack.copy(useSymmetryForEyes = it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = DeskBotColors.BlackVoid,
+                                            checkedTrackColor = DeskBotColors.LimeTrack
+                                        )
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    draftPack = when (activeSlot) {
+                                        StudioStampSlot.LEFT_EYE -> if (draftPack.useSymmetryForEyes) {
+                                            draftPack.copy(leftEye = PixelStamp16x16.empty(), rightEye = PixelStamp16x16.empty())
+                                        } else {
+                                            draftPack.copy(leftEye = PixelStamp16x16.empty())
+                                        }
+                                        StudioStampSlot.RIGHT_EYE -> if (draftPack.useSymmetryForEyes) {
+                                            draftPack.copy(leftEye = PixelStamp16x16.empty(), rightEye = PixelStamp16x16.empty())
+                                        } else {
+                                            draftPack.copy(rightEye = PixelStamp16x16.empty())
+                                        }
+                                        StudioStampSlot.MOUTH -> draftPack.copy(mouth = PixelStamp16x16.empty())
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Clear ${activeSlot.label}", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
+            } else {
+                // Left Pane: Combinatorial Free-Mix Composer
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(DeskBotColors.SurfaceDark)
+                        .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    PrimitiveChipRowSelector(
+                        title = "LEFT EYE (${EyePrimitive.entries.size})",
+                        items = EyePrimitive.entries,
+                        selected = freeLeftEye,
+                        labelOf = { it.name },
+                        onSelect = { freeLeftEye = it }
+                    )
+                    PrimitiveChipRowSelector(
+                        title = "RIGHT EYE (${EyePrimitive.entries.size})",
+                        items = EyePrimitive.entries,
+                        selected = freeRightEye,
+                        labelOf = { it.name },
+                        onSelect = { freeRightEye = it }
+                    )
+                    PrimitiveChipRowSelector(
+                        title = "MOUTH (${MouthPrimitive.entries.size})",
+                        items = MouthPrimitive.entries,
+                        selected = freeMouth,
+                        labelOf = { it.name },
+                        onSelect = { freeMouth = it }
+                    )
+                    PrimitiveChipRowSelector(
+                        title = "EFFECT (${FaceEffectPrimitive.entries.size})",
+                        items = FaceEffectPrimitive.entries,
+                        selected = freeEffect,
+                        labelOf = { it.name },
+                        onSelect = { freeEffect = it }
+                    )
+                }
             }
 
-            // Right Pane: Live 64x36 Animated Preview + Expression Tester
+            // Right Pane: Live 64x36 Animated Preview + Preset Tester
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
@@ -383,45 +501,67 @@ fun PixelStudioScreen(
                 ) {
                     Text("LIVE 64×36 PREVIEW", style = MaterialTheme.typography.labelMedium, color = DeskBotColors.TextPrimary)
                     Text(
-                        "PRESET: ${selectedPreset.label}",
+                        text = if (activeTab == StudioModeTab.FREE_MIX) {
+                            composedSpec.summaryLabel()
+                        } else {
+                            "PRESET: ${selectedPreset.label}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
                 }
 
-                val studioShotTarget = when (selectedPreset) {
-                    StudioPreviewPreset.SHOT_LEFT_EYE -> FingerGunTarget.LEFT
-                    StudioPreviewPreset.SHOT_RIGHT_EYE -> FingerGunTarget.RIGHT
-                    StudioPreviewPreset.SHOT_BOTH_EYES -> FingerGunTarget.BOTH
-                    else -> null
-                }
-                val previewState = AvatarResolvedState(
-                    expression = selectedPreset.expression,
-                    followFaceOnScreen = false,
-                    shotTarget = studioShotTarget,
-                    shotElapsedMs = if (studioShotTarget != null) 1_200L else 0L,
-                    mouthShape = selectedPreset.mouthShape,
-                    isSpeaking = selectedPreset.speaking,
-                    isListening = selectedPreset == StudioPreviewPreset.LISTENING,
-                    showZzzParticles = selectedPreset == StudioPreviewPreset.SLEEPY,
-                    showStartleSpark = selectedPreset == StudioPreviewPreset.SURPRISED,
-                    showQuestionSpark = selectedPreset == StudioPreviewPreset.CURIOUS,
-                    showSweatDrop = selectedPreset == StudioPreviewPreset.NERVOUS_AIM,
-                    showSparkleOverlay = selectedPreset == StudioPreviewPreset.HAPPY ||
-                        selectedPreset == StudioPreviewPreset.SPARKLE ||
-                        selectedPreset == StudioPreviewPreset.STARSTRUCK,
-                    showHeartBlush = selectedPreset == StudioPreviewPreset.HAPPY ||
-                        selectedPreset == StudioPreviewPreset.HEART ||
-                        selectedPreset == StudioPreviewPreset.SHY_BLUSH,
-                    showLowBatteryIcon = selectedPreset == StudioPreviewPreset.LOW_BATTERY,
-                    showChargingBolt = selectedPreset == StudioPreviewPreset.CHARGING,
-                    showGlitchEffect = selectedPreset == StudioPreviewPreset.GLITCH_ERROR,
-                    equalizerBars = if (selectedPreset == StudioPreviewPreset.LISTENING) {
-                        listOf(0.3f, 0.7f, 0.9f, 0.5f, 0.8f, 1.0f, 0.7f, 0.4f, 0.9f, 0.6f, 0.4f, 0.2f)
-                    } else {
-                        List(AvatarResolvedState.EQUALIZER_BAR_COUNT) { 0f }
+                val previewState = if (activeTab == StudioModeTab.FREE_MIX) {
+                    AvatarResolvedState(
+                        expression = AvatarFaceExpression.PLAYFUL,
+                        composedFace = composedSpec,
+                        activeSpecId = "COMPOSED_FACE",
+                        followFaceOnScreen = false,
+                        showZzzParticles = freeEffect == FaceEffectPrimitive.ZZZ,
+                        showStartleSpark = freeEffect == FaceEffectPrimitive.EXCLAMATION,
+                        showQuestionSpark = freeEffect == FaceEffectPrimitive.QUESTION,
+                        showSweatDrop = freeEffect == FaceEffectPrimitive.SWEAT_DROP,
+                        showSparkleOverlay = freeEffect == FaceEffectPrimitive.SPARKLES,
+                        showHeartBlush = freeEffect == FaceEffectPrimitive.BLUSH,
+                        showAngerVein = freeEffect == FaceEffectPrimitive.ANGER_VEIN,
+                        showChargingBolt = freeEffect == FaceEffectPrimitive.LIGHTNING,
+                        showComposedElectricSparks = freeEffect == FaceEffectPrimitive.ELECTRIC_SPARKS
+                    )
+                } else {
+                    val studioShotTarget = when (selectedPreset) {
+                        StudioPreviewPreset.SHOT_LEFT_EYE -> FingerGunTarget.LEFT
+                        StudioPreviewPreset.SHOT_RIGHT_EYE -> FingerGunTarget.RIGHT
+                        StudioPreviewPreset.SHOT_BOTH_EYES -> FingerGunTarget.BOTH
+                        else -> null
                     }
-                )
+                    AvatarResolvedState(
+                        expression = selectedPreset.expression,
+                        followFaceOnScreen = false,
+                        shotTarget = studioShotTarget,
+                        shotElapsedMs = if (studioShotTarget != null) 1_200L else 0L,
+                        mouthShape = selectedPreset.mouthShape,
+                        isSpeaking = selectedPreset.speaking,
+                        isListening = selectedPreset == StudioPreviewPreset.LISTENING,
+                        showZzzParticles = selectedPreset == StudioPreviewPreset.SLEEPY,
+                        showStartleSpark = selectedPreset == StudioPreviewPreset.SURPRISED,
+                        showQuestionSpark = selectedPreset == StudioPreviewPreset.CURIOUS,
+                        showSweatDrop = selectedPreset == StudioPreviewPreset.NERVOUS_AIM,
+                        showSparkleOverlay = selectedPreset == StudioPreviewPreset.HAPPY ||
+                            selectedPreset == StudioPreviewPreset.SPARKLE ||
+                            selectedPreset == StudioPreviewPreset.STARSTRUCK,
+                        showHeartBlush = selectedPreset == StudioPreviewPreset.HAPPY ||
+                            selectedPreset == StudioPreviewPreset.HEART ||
+                            selectedPreset == StudioPreviewPreset.SHY_BLUSH,
+                        showLowBatteryIcon = selectedPreset == StudioPreviewPreset.LOW_BATTERY,
+                        showChargingBolt = selectedPreset == StudioPreviewPreset.CHARGING,
+                        showGlitchEffect = selectedPreset == StudioPreviewPreset.GLITCH_ERROR,
+                        equalizerBars = if (selectedPreset == StudioPreviewPreset.LISTENING) {
+                            listOf(0.3f, 0.7f, 0.9f, 0.5f, 0.8f, 1.0f, 0.7f, 0.4f, 0.9f, 0.6f, 0.4f, 0.2f)
+                        } else {
+                            List(AvatarResolvedState.EQUALIZER_BAR_COUNT) { 0f }
+                        }
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -432,39 +572,84 @@ fun PixelStudioScreen(
                 ) {
                     PixelFaceCanvas(
                         resolvedState = previewState,
-                        blinkProgress = if (selectedPreset == StudioPreviewPreset.SLEEPY) 0f else blinkProgress,
+                        blinkProgress = if (activeTab == StudioModeTab.STAMP_EDITOR && selectedPreset == StudioPreviewPreset.SLEEPY) 0f else blinkProgress,
                         palette = palette,
                         retroPixelGridEffect = retroPixelGridEffect,
                         customPack = draftPack,
-                        overrideCustomPackPreview = selectedPreset.useCustom,
+                        overrideCustomPackPreview = activeTab == StudioModeTab.STAMP_EDITOR && selectedPreset.useCustom,
                         onFrameTick = onFrameTick
                     )
                 }
 
-                Text("EXPRESSION TESTER (TAP TO PREVIEW)", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.TextSecondary)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    StudioPreviewPreset.entries.forEach { preset ->
-                        val active = preset == selectedPreset
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated)
-                                .border(1.dp, if (active) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
-                                .clickable { selectedPreset = preset }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = preset.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
-                            )
+                if (activeTab == StudioModeTab.STAMP_EDITOR) {
+                    Text("EXPRESSION TESTER (TAP TO PREVIEW)", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.TextSecondary)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StudioPreviewPreset.entries.forEach { preset ->
+                            val active = preset == selectedPreset
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated)
+                                    .border(1.dp, if (active) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { selectedPreset = preset }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
+                                )
+                            }
                         }
                     }
+                } else {
+                    Text(
+                        text = "Tip: Spark can also call `compose_face(left_eye, right_eye, mouth, effect)` live while speaking!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DeskBotColors.TextSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> PrimitiveChipRowSelector(
+    title: String,
+    items: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(title, style = MaterialTheme.typography.labelSmall, color = DeskBotColors.LimeTrack)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items.forEach { item ->
+                val isSelected = item == selected
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (isSelected) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated)
+                        .border(1.dp, if (isSelected) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle, RoundedCornerShape(7.dp))
+                        .clickable { onSelect(item) }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = labelOf(item),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) DeskBotColors.LimeTrack else DeskBotColors.TextPrimary
+                    )
                 }
             }
         }

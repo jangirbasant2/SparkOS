@@ -134,6 +134,7 @@ data class AppSettings(
     val followFaceOnScreen: Boolean = false,
     val allowAiEmotionControl: Boolean = true,
     val playRetroReactionSfx: Boolean = true,
+    val cameraSensorEnabled: Boolean = true,
     val showCameraOverlay: Boolean = false,
     val showMotorTelemetry: Boolean = true,
     val showFaceContours: Boolean = true,

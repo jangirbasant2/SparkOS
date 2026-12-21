@@ -172,7 +172,7 @@ class JsonCustomPixelPackRepository(
     }
 
     companion object {
-        private const val TAG = "DeskBotAvatar"
+        private const val TAG = "SparkAvatar"
         private const val PACK_FILE_NAME = "deskbot_custom_pixel_pack.json"
         private const val EXTERNAL_PACK_DIR = "pixel_packs"
     }

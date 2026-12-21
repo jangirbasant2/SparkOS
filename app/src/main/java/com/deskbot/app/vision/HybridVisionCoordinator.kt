@@ -398,7 +398,7 @@ class HybridVisionCoordinator(
     }
 
     companion object {
-        private const val TAG = "DeskBotVision"
+        private const val TAG = "SparkVision"
         private const val STALE_FACE_MS = 350L
         private const val STALE_POSE_MS = 450L
         private const val STALE_HAND_MS = 350L

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.GraphicEq
@@ -110,9 +111,13 @@ fun MainHudScreen(
     onTogglePreview: () -> Unit,
     onStepAvatarFrame: (Long) -> Unit,
     onOpenPixelStudio: () -> Unit,
+    onMinimize: () -> Unit,
     onToggleLiveVoice: () -> Unit,
+    onFreshStartSession: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onDismissVoiceBanner: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onDismissOverlayBanner: () -> Unit,
     onOpenSettings: () -> Unit,
     onStartFaceEnrollment: (String) -> Unit,
     onCancelFaceEnrollment: () -> Unit,
@@ -134,9 +139,10 @@ fun MainHudScreen(
     var pipOffsetX by remember { mutableFloatStateOf(16f) }
     var pipOffsetY by remember { mutableFloatStateOf(96f) }
 
-    val forceKeepChrome = displayMode == DisplayMode.CAMERA_DEBUG ||
+    val forceKeepChrome = (displayMode == DisplayMode.CAMERA_DEBUG && uiState.settings.cameraSensorEnabled) ||
         uiState.enrollmentState.isActive ||
         uiState.showVoiceMissingKeyBanner ||
+        uiState.showOverlayPermissionBanner ||
         uiState.voiceLive.errorMessage != null ||
         showEnrollDialog ||
         pendingTeachSignature != null
@@ -151,8 +157,8 @@ fun MainHudScreen(
 
     val chromeVisible = chromeAutoVisible || forceKeepChrome
 
-    LaunchedEffect(uiState.permissions.cameraGranted, lifecycleOwner) {
-        if (uiState.permissions.cameraGranted) {
+    LaunchedEffect(uiState.permissions.cameraGranted, uiState.settings.cameraSensorEnabled, lifecycleOwner) {
+        if (uiState.permissions.cameraGranted && uiState.settings.cameraSensorEnabled) {
             onBindVision(lifecycleOwner)
         }
     }
@@ -171,7 +177,23 @@ fun MainHudScreen(
                 }
             }
     ) {
-        if (!uiState.permissions.cameraGranted) {
+        if (!uiState.settings.cameraSensorEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .zIndex(1f)
+            ) {
+                PixelFaceCanvas(
+                    resolvedState = uiState.avatarResolved,
+                    blinkProgress = uiState.avatarState.blinkProgress,
+                    palette = uiState.settings.avatarPalette,
+                    retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                    customPack = uiState.customPixelPack,
+                    onFrameTick = onStepAvatarFrame
+                )
+            }
+        } else if (!uiState.permissions.cameraGranted) {
             CameraPermissionGate(
                 onRequestCameraPermission = onRequestCameraPermission,
                 onOpenAppSettings = onOpenAppSettings
@@ -258,7 +280,7 @@ fun MainHudScreen(
                     hasApiKey = uiState.settings.hasGeminiApiKey,
                     apiKeyStatus = uiState.apiKeyStatus
                 )
-                if (uiState.permissions.cameraGranted && displayMode == DisplayMode.CAMERA_DEBUG) {
+                if (uiState.settings.cameraSensorEnabled && uiState.permissions.cameraGranted && displayMode == DisplayMode.CAMERA_DEBUG) {
                     Phase2StatusBar(
                         telemetry = uiState.visionResult.telemetry,
                         socialState = uiState.socialState,
@@ -268,13 +290,16 @@ fun MainHudScreen(
                         showLatencyTelemetry = uiState.settings.showMotorTelemetry
                     )
                 }
-                uiState.visionResult.telemetry.activeGesture?.let { gesture ->
-                    ActiveGestureBadge(gesture = gesture)
+                if (uiState.settings.cameraSensorEnabled) {
+                    uiState.visionResult.telemetry.activeGesture?.let { gesture ->
+                        ActiveGestureBadge(gesture = gesture)
+                    }
                 }
                 if (uiState.voiceState != VoiceState.OFFLINE) {
                     VoiceStatusPulsePill(
                         voiceState = uiState.voiceState,
-                        voiceLive = uiState.voiceLive
+                        voiceLive = uiState.voiceLive,
+                        onFreshStartClick = onFreshStartSession
                     )
                 }
             }
@@ -317,9 +342,25 @@ fun MainHudScreen(
             )
         }
 
-        // Missing Gemini API Key or Voice Error inline banner with shortcut to Settings
+        // Missing Gemini API Key, Overlay permission prompt, or Voice Error inline banner
         val voiceError = uiState.voiceLive.errorMessage
-        if (uiState.showVoiceMissingKeyBanner || voiceError != null) {
+        if (uiState.showOverlayPermissionBanner) {
+            VoiceActionBanner(
+                message = "Allow 'Display over other apps' so Spark can minimize to a floating bubble.",
+                showSettingsShortcut = true,
+                shortcutLabel = "Grant Overlay",
+                onOpenSettings = {
+                    onDismissOverlayBanner()
+                    onOpenOverlaySettings()
+                },
+                onDismiss = onDismissOverlayBanner,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 18.dp, start = 20.dp, end = 90.dp)
+                    .zIndex(4f)
+            )
+        } else if (uiState.showVoiceMissingKeyBanner || voiceError != null) {
             VoiceActionBanner(
                 message = if (uiState.showVoiceMissingKeyBanner) {
                     "Add a Gemini API key in Settings to start Live Voice."
@@ -327,6 +368,7 @@ fun MainHudScreen(
                     voiceError.orEmpty()
                 },
                 showSettingsShortcut = uiState.showVoiceMissingKeyBanner || !uiState.settings.hasGeminiApiKey,
+                shortcutLabel = "Open Settings",
                 onOpenSettings = {
                     onDismissVoiceBanner()
                     onOpenSettings()
@@ -351,7 +393,8 @@ fun MainHudScreen(
         } else {
             null
         }
-        val showTelemetryBox = uiState.permissions.cameraGranted &&
+        val showTelemetryBox = uiState.settings.cameraSensorEnabled &&
+            uiState.permissions.cameraGranted &&
             displayMode == DisplayMode.CAMERA_DEBUG &&
             uiState.settings.showMotorTelemetry
         val hasCaptions = uiState.settings.showLiveVoiceCaptions &&
@@ -415,7 +458,7 @@ fun MainHudScreen(
             FloatingControlRail(
                 displayMode = displayMode,
                 activeLens = uiState.settings.preferredCameraLens,
-                cameraReady = uiState.permissions.cameraGranted,
+                cameraReady = uiState.permissions.cameraGranted && uiState.settings.cameraSensorEnabled,
                 isEnrolling = uiState.enrollmentState.isActive,
                 voiceState = uiState.voiceState,
                 isVoiceMuted = uiState.voiceLive.isMuted,
@@ -423,6 +466,7 @@ fun MainHudScreen(
                 onToggleVoiceMute = onToggleVoiceMute,
                 onOpenSettings = onOpenSettings,
                 onOpenPixelStudio = onOpenPixelStudio,
+                onMinimize = onMinimize,
                 onSwitchCamera = onSwitchCamera,
                 onCycleDisplayMode = onTogglePreview,
                 onStartEnrollClick = {
@@ -443,7 +487,7 @@ fun MainHudScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Enter a name, look straight at the camera, and DeskBot will capture 5 geometric samples.",
+                        "Enter a name, look straight at the camera, and Spark will capture 5 geometric samples.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = DeskBotColors.TextSecondary
                     )
@@ -579,6 +623,7 @@ private fun HudTopStatusBar(
         is VisionPipelineState.Running -> pipelineState.delegateLabel
         is VisionPipelineState.Initializing -> "INIT"
         is VisionPipelineState.PermissionRequired -> "NO CAM"
+        is VisionPipelineState.CameraOff -> "CAM OFF"
         is VisionPipelineState.Error -> "ERR"
         is VisionPipelineState.Idle -> "IDLE"
     }
@@ -587,7 +632,7 @@ private fun HudTopStatusBar(
         is VisionPipelineState.Running -> DeskBotColors.LimeTrack
         is VisionPipelineState.Initializing -> DeskBotColors.AmberWarn
         is VisionPipelineState.Error, is VisionPipelineState.PermissionRequired -> DeskBotColors.CoralError
-        is VisionPipelineState.Idle -> DeskBotColors.TextSecondary
+        is VisionPipelineState.Idle, is VisionPipelineState.CameraOff -> DeskBotColors.TextSecondary
     }
 
     val modeColor = when (telemetry.trackingMode) {
@@ -611,7 +656,7 @@ private fun HudTopStatusBar(
                 .background(statusDotColor)
         )
         Text(
-            text = "DESKBOT PH.5",
+            text = "SPARK PH.5.5",
             style = MaterialTheme.typography.labelMedium,
             color = DeskBotColors.TextPrimary
         )
@@ -1038,20 +1083,21 @@ private fun FloatingControlRail(
     onToggleVoiceMute: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPixelStudio: () -> Unit,
+    onMinimize: () -> Unit,
     onSwitchCamera: () -> Unit,
     onCycleDisplayMode: () -> Unit,
     onStartEnrollClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(DeskBotColors.HudScrim)
-            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(14.dp))
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 8.dp, horizontal = 7.dp)
+            .padding(vertical = 5.dp, horizontal = 6.dp)
     ) {
         HudRailButton(
             icon = Icons.Filled.GraphicEq,
@@ -1067,6 +1113,12 @@ private fun FloatingControlRail(
                 onClick = onToggleVoiceMute
             )
         }
+        HudRailButton(
+            icon = Icons.Filled.CloseFullscreen,
+            label = "MINI",
+            highlighted = false,
+            onClick = onMinimize
+        )
         HudRailButton(
             icon = Icons.Filled.Settings,
             label = "CFG",
@@ -1117,21 +1169,26 @@ private fun HudRailButton(
     onClick: () -> Unit
 ) {
     Column(
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier
+            .width(44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 2.dp)
     ) {
-        IconButton(
-            onClick = onClick,
-            enabled = enabled,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(
                     if (highlighted) DeskBotColors.LimeTrackDim else DeskBotColors.SurfaceElevated
                 )
                 .border(
                     width = 1.dp,
                     color = if (highlighted) DeskBotColors.LimeTrack else DeskBotColors.BorderSubtle,
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(8.dp)
                 )
         ) {
             Icon(
@@ -1142,14 +1199,14 @@ private fun HudRailButton(
                     highlighted -> DeskBotColors.LimeTrack
                     else -> DeskBotColors.TextPrimary
                 },
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
         }
-        Spacer(modifier = Modifier.height(1.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (highlighted) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary
+            color = if (highlighted) DeskBotColors.LimeTrack else DeskBotColors.TextSecondary,
+            maxLines = 1
         )
     }
 }
@@ -1158,6 +1215,7 @@ private fun HudRailButton(
 private fun VoiceStatusPulsePill(
     voiceState: VoiceState,
     voiceLive: VoiceLiveSnapshot,
+    onFreshStartClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accent = when (voiceState) {
@@ -1180,6 +1238,20 @@ private fun VoiceStatusPulsePill(
             style = MaterialTheme.typography.labelSmall,
             color = accent
         )
+        if (voiceLive.isFreshStartSession) {
+            Text(
+                text = "FRESH START",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.AmberWarn
+            )
+        } else if (voiceState.isConnected) {
+            Text(
+                text = "· FRESH",
+                style = MaterialTheme.typography.labelSmall,
+                color = DeskBotColors.TextSecondary,
+                modifier = Modifier.clickable(onClick = onFreshStartClick)
+            )
+        }
         // Minimal live audio level bar
         val level = voiceLive.audioLevel.coerceIn(0f, 1f)
         Canvas(
@@ -1235,7 +1307,7 @@ private fun LiveVoiceCaptionBar(
         }
         if (assistantCaption.isNotBlank()) {
             Text(
-                text = "DESKBOT: $assistantCaption",
+                text = "SPARK: $assistantCaption",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White,
                 maxLines = 2
@@ -1248,6 +1320,7 @@ private fun LiveVoiceCaptionBar(
 private fun VoiceActionBanner(
     message: String,
     showSettingsShortcut: Boolean,
+    shortcutLabel: String = "Open Settings",
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -1281,7 +1354,7 @@ private fun VoiceActionBanner(
                     contentColor = DeskBotColors.BlackVoid
                 )
             ) {
-                Text("Open Settings", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                Text(shortcutLabel, style = MaterialTheme.typography.labelSmall, color = Color.Black)
             }
         }
         IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
@@ -1356,7 +1429,7 @@ private fun CameraPermissionGate(
                 color = DeskBotColors.TextPrimary
             )
             Text(
-                text = "DeskBot processes camera frames 100% on-device with MediaPipe Face Landmarker to compute pan/tilt tracking offsets.",
+                text = "Spark processes camera frames 100% on-device with MediaPipe Face Landmarker to compute pan/tilt tracking offsets (can be disabled in Settings).",
                 style = MaterialTheme.typography.bodyMedium,
                 color = DeskBotColors.TextSecondary
             )

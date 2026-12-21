@@ -65,7 +65,7 @@ class RetroSoundEffectPlayer {
     }
 
     companion object {
-        private const val TAG = "DeskBotAvatar"
+        private const val TAG = "SparkAvatar"
         private const val SAMPLE_RATE_HZ = 24_000
         private const val DURATION_MS = 260L
 

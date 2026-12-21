@@ -67,6 +67,7 @@ class CameraXVisionPipeline(
     initialLens: CameraLens = CameraLens.FRONT,
     initialHandTrackingEnabled: Boolean = true,
     initialGloveAssistedEnabled: Boolean = true,
+    initialCameraSensorEnabled: Boolean = true,
     faceRecognitionTracker: FaceRecognitionTracker? = null,
     gestureRecognizerEngine: GestureRecognizerEngine? = null,
     voiceGestureBridge: VoiceGesturePromptBridge? = null
@@ -129,6 +130,12 @@ class CameraXVisionPipeline(
 
     @Volatile
     private var gloveAssistedEnabled = initialGloveAssistedEnabled
+
+    @Volatile
+    private var cameraSensorEnabled = initialCameraSensorEnabled
+
+    @Volatile
+    private var pausedForMinimize = false
 
     @Volatile
     private var mediaPipeInitError: String? = null
@@ -239,6 +246,17 @@ class CameraXVisionPipeline(
         boundLifecycleOwner = lifecycleOwner
         _activeLens.value = lens
 
+        if (!cameraSensorEnabled) {
+            Log.i(TAG, "bind() skipped: Camera Sensor is OFF in Settings")
+            releaseCameraHardwareOnly(VisionPipelineState.CameraOff)
+            return
+        }
+        if (pausedForMinimize) {
+            Log.i(TAG, "bind() deferred: Spark is minimized")
+            releaseCameraHardwareOnly(VisionPipelineState.Idle)
+            return
+        }
+
         val hasCameraPerm = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.CAMERA
@@ -294,9 +312,66 @@ class CameraXVisionPipeline(
         if (previewView != null) {
             attachStreamObserver(previewView)
         }
-        if (cameraProvider != null && boundLifecycleOwner != null) {
+        if (cameraProvider != null && boundLifecycleOwner != null && cameraSensorEnabled && !pausedForMinimize) {
             bindCameraUseCases()
         }
+    }
+
+    override fun setCameraSensorEnabled(enabled: Boolean) {
+        if (cameraSensorEnabled == enabled) return
+        cameraSensorEnabled = enabled
+        Log.i(TAG, "Settings Camera Sensor toggled -> enabled=$enabled")
+        if (!enabled) {
+            releaseCameraHardwareOnly(VisionPipelineState.CameraOff)
+        } else if (!pausedForMinimize) {
+            val owner = boundLifecycleOwner
+            if (owner != null) {
+                bind(owner, _activeLens.value)
+            }
+        }
+    }
+
+    override fun setPausedForMinimize(paused: Boolean) {
+        if (pausedForMinimize == paused) return
+        pausedForMinimize = paused
+        Log.i(TAG, "Minimize camera pause -> paused=$paused (sensorEnabled=$cameraSensorEnabled)")
+        if (paused) {
+            if (cameraSensorEnabled) {
+                releaseCameraHardwareOnly(VisionPipelineState.Idle)
+            }
+        } else if (cameraSensorEnabled) {
+            val owner = boundLifecycleOwner
+            if (owner != null) {
+                bind(owner, _activeLens.value)
+            }
+        } else {
+            _pipelineState.value = VisionPipelineState.CameraOff
+        }
+    }
+
+    private fun releaseCameraHardwareOnly(nextState: VisionPipelineState) {
+        detachStreamObserver()
+        val unbindTask = Runnable {
+            runCatching { cameraProvider?.unbindAll() }
+            previewUseCase = null
+            imageAnalysisUseCase = null
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            unbindTask.run()
+        } else {
+            mainHandler.post(unbindTask)
+        }
+        latestFaceCount.set(0)
+        latestPoseTargetCount.set(0)
+        latestHandSkeletonCount.set(0)
+        latestArmFallbacks = emptyList()
+        coordinator.reset()
+        synchronized(voiceSnapshotLock) {
+            voiceSnapshotBitmap?.recycle()
+            voiceSnapshotBitmap = null
+        }
+        _results.value = VisionResult(isMirrored = _activeLens.value == CameraLens.FRONT)
+        _pipelineState.value = nextState
     }
 
     override fun setBlendshapesEnabled(enabled: Boolean) {
@@ -531,6 +606,7 @@ class CameraXVisionPipeline(
     }
 
     private fun bindCameraUseCases() {
+        if (isReleased.get() || !cameraSensorEnabled || pausedForMinimize) return
         val provider = cameraProvider ?: return
         val owner = boundLifecycleOwner ?: return
 
@@ -672,7 +748,7 @@ class CameraXVisionPipeline(
 
         val staging: Bitmap
         try {
-            if (isReleased.get()) return
+            if (isReleased.get() || !cameraSensorEnabled || pausedForMinimize) return
             staging = copyRgbaImageProxyToStagingBitmap(imageProxy)
         } catch (t: Throwable) {
             Log.e(TAG, "ImageProxy RGBA copy failed", t)
@@ -1198,7 +1274,7 @@ class CameraXVisionPipeline(
     }
 
     companion object {
-        private const val TAG = "DeskBotVision"
+        private const val TAG = "SparkVision"
         private const val LOG_INTERVAL_MS = 2_000L
         private const val TARGET_ANALYSIS_WIDTH = 1280
         private const val TARGET_ANALYSIS_HEIGHT = 720

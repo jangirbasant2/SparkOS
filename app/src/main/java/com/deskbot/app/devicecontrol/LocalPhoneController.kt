@@ -42,14 +42,29 @@ interface HostPhoneControlGateway {
     fun openInstalledAppJson(appName: String): JSONObject
     fun setTimerOrAlarmJson(type: String, secondsOrHour: Int, minute: Int?, label: String?): JSONObject
     fun phoneNavigateJson(action: String): JSONObject
+
+    // Phase 5.5 Full Local Screen Control Tools
+    fun readScreenUiJson(): JSONObject = JSONObject().put("status", "error").put("message", "Not implemented")
+    fun seeCurrentScreenJson(onPushJpegFrame: (ByteArray) -> Boolean): JSONObject =
+        JSONObject().put("status", "error").put("message", "Not implemented")
+    fun clickElementJson(index: Int?, textQuery: String?): JSONObject =
+        JSONObject().put("status", "error").put("message", "Not implemented")
+    fun tapScreenJson(xNorm: Float, yNorm: Float): JSONObject =
+        JSONObject().put("status", "error").put("message", "Not implemented")
+    fun swipeScreenJson(direction: String, distanceRatio: Float?): JSONObject =
+        JSONObject().put("status", "error").put("message", "Not implemented")
+    fun typeTextJson(text: String, submit: Boolean?): JSONObject =
+        JSONObject().put("status", "error").put("message", "Not implemented")
+    fun requestStopControl() = Unit
 }
 
 /**
- * Strictly local Android host controller: controls ONLY the smartphone DeskBot runs on.
+ * Strictly local Android host controller: controls ONLY the smartphone Spark runs on.
  */
 class LocalPhoneController(
     context: Context,
-    private val onWindowBrightnessUpdate: (Float) -> Unit = {}
+    private val onWindowBrightnessUpdate: (Float) -> Unit = {},
+    var onOverlayActionFeedback: (OverlayActionFeedback) -> Unit = {}
 ) : HostPhoneControlGateway {
 
     private val appContext = context.applicationContext
@@ -68,7 +83,7 @@ class LocalPhoneController(
         _permissionStatus.value = snap
         Log.i(
             TAG,
-            "LocalPhoneController ready (accessibility=${snap.accessibilityEnabled}, writeSettings=${snap.writeSettingsGranted})"
+            "LocalPhoneController ready (accessibility=${snap.accessibilityEnabled}, writeSettings=${snap.writeSettingsGranted}, overlay=${snap.overlayGranted})"
         )
         return snap
     }
@@ -112,9 +127,7 @@ class LocalPhoneController(
                 val targetIdx = ((p / 100f) * maxVol).toInt().coerceIn(0, maxVol)
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
             }
-            else -> {
-                return errorResult("Unsupported volume action: $action")
-            }
+            else -> return errorResult("Unsupported volume action: $action")
         }
         val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val finalPct = ((cur * 100f) / maxVol.toFloat()).toInt().coerceIn(0, 100)
@@ -283,16 +296,7 @@ class LocalPhoneController(
     }
 
     override fun phoneNavigateJson(action: String): JSONObject {
-        val service = DeskBotAccessibilityService.instance
-        if (service == null) {
-            emitAction("ENABLE ACCESSIBILITY FOR NAVIGATION", isError = true)
-            return JSONObject()
-                .put("status", "accessibility_not_enabled")
-                .put(
-                    "message",
-                    "DeskBot Accessibility Service is turned off. Ask the user to enable it under Settings -> Phone Control Permissions."
-                )
-        }
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
         val (ok, detail) = service.performNavigationAction(action)
         if (ok) {
             emitAction("ACTION: NAV ${action.trim().uppercase()}")
@@ -304,18 +308,86 @@ class LocalPhoneController(
         return errorResult(detail)
     }
 
+    override fun readScreenUiJson(): JSONObject {
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
+        return service.readScreenUi()
+    }
+
+    override fun seeCurrentScreenJson(onPushJpegFrame: (ByteArray) -> Boolean): JSONObject {
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
+        val res = service.seeCurrentScreen(onPushJpegFrame)
+        if (res.optString("status") == "ok") {
+            emitAction("SPARK: SAW SCREEN")
+        }
+        return res
+    }
+
+    override fun clickElementJson(index: Int?, textQuery: String?): JSONObject {
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
+        val res = service.clickElement(index, textQuery) { fb ->
+            onOverlayActionFeedback(fb)
+            emitAction(fb.label)
+        }
+        return res
+    }
+
+    override fun tapScreenJson(xNorm: Float, yNorm: Float): JSONObject {
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
+        return service.tapScreen(xNorm, yNorm) { fb ->
+            onOverlayActionFeedback(fb)
+            emitAction(fb.label)
+        }
+    }
+
+    override fun swipeScreenJson(direction: String, distanceRatio: Float?): JSONObject {
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
+        return service.swipeScreen(direction, distanceRatio) { fb ->
+            onOverlayActionFeedback(fb)
+            emitAction(fb.label)
+        }
+    }
+
+    override fun typeTextJson(text: String, submit: Boolean?): JSONObject {
+        val service = requireAccessibility() ?: return accessibilityMissingJson()
+        return service.typeText(text, submit) { fb ->
+            onOverlayActionFeedback(fb)
+            emitAction(fb.label)
+        }
+    }
+
+    override fun requestStopControl() {
+        SparkAccessibilityService.instance?.requestStopControl()
+        emitAction("SPARK: CONTROL STOPPED", isError = true)
+    }
+
+    private fun requireAccessibility(): SparkAccessibilityService? {
+        return SparkAccessibilityService.instance
+    }
+
+    private fun accessibilityMissingJson(): JSONObject {
+        emitAction("ENABLE ACCESSIBILITY FOR SCREEN CONTROL", isError = true)
+        return JSONObject()
+            .put("status", "accessibility_not_enabled")
+            .put(
+                "message",
+                "Spark Accessibility Service is turned off. Ask the user to enable it under Settings -> Phone Control Permissions."
+            )
+    }
+
     private fun readPermissionsSnapshot(): PhoneControlPermissionStatus {
-        val serviceComponent = ComponentName(appContext, DeskBotAccessibilityService::class.java).flattenToString()
+        val serviceComponent = ComponentName(appContext, SparkAccessibilityService::class.java).flattenToString()
         val enabledServices = Settings.Secure.getString(
             appContext.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ).orEmpty()
-        val accessibilityOn = DeskBotAccessibilityService.instance != null ||
+        val accessibilityOn = SparkAccessibilityService.instance != null ||
             enabledServices.contains(serviceComponent, ignoreCase = true)
         val writeSettingsOn = Settings.System.canWrite(appContext)
+        val overlayOn = Settings.canDrawOverlays(appContext)
         return PhoneControlPermissionStatus(
             accessibilityEnabled = accessibilityOn,
-            writeSettingsGranted = writeSettingsOn
+            writeSettingsGranted = writeSettingsOn,
+            overlayGranted = overlayOn
         )
     }
 
@@ -332,6 +404,6 @@ class LocalPhoneController(
     }
 
     companion object {
-        private const val TAG = "DeskBotControl"
+        private const val TAG = "SparkControl"
     }
 }

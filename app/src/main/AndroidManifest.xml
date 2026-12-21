@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
@@ -54,16 +58,21 @@
         </activity>
 
         <service
-            android:name=".devicecontrol.DeskBotAccessibilityService"
+            android:name=".overlay.SparkLiveService"
             android:exported="false"
-            android:label="DeskBot Local Navigation"
+            android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".devicecontrol.SparkAccessibilityService"
+            android:exported="false"
+            android:label="Spark Local Screen Control"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/deskbot_accessibility_service" />
+                android:resource="@xml/spark_accessibility_service" />
         </service>
     </application>
 

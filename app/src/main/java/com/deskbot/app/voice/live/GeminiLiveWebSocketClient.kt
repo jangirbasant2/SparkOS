@@ -40,6 +40,7 @@ class GeminiLiveWebSocketClient(
         apiKey: String,
         modelId: String,
         voiceName: String,
+        systemInstruction: String = GeminiLiveProtocol.DEFAULT_SYSTEM_INSTRUCTION,
         onError: (String) -> Unit = {}
     ) {
         val cleanKey = apiKey.trim()
@@ -69,7 +70,8 @@ class GeminiLiveWebSocketClient(
                 if (!isCurrentSession(token, webSocket)) return
                 val setupPayload = GeminiLiveProtocol.buildSetupJson(
                     modelId = modelId,
-                    voiceName = voiceName
+                    voiceName = voiceName,
+                    systemInstruction = systemInstruction
                 )
                 val sent = webSocket.send(setupPayload)
                 Log.i(TAG, "WebSocket opened (HTTP ${response.code}); setup handshake sent=$sent")
@@ -227,7 +229,7 @@ class GeminiLiveWebSocketClient(
     }
 
     companion object {
-        private const val TAG = "DeskBotVoice"
+        private const val TAG = "SparkVoice"
 
         fun defaultOkHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()

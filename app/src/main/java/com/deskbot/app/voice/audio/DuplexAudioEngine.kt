@@ -484,7 +484,7 @@ class DuplexAudioEngine(
     }
 
     companion object {
-        private const val TAG = "DeskBotVoice"
+        private const val TAG = "SparkVoice"
         const val INPUT_SAMPLE_RATE_HZ = 16_000
         const val INPUT_CHUNK_BYTES = 960 // 30ms of 16kHz 16-bit mono PCM (low-latency 20-40ms range)
         const val OUTPUT_SAMPLE_RATE_HZ = 24_000

@@ -228,6 +228,7 @@ sealed interface VisionPipelineState {
     data object Idle : VisionPipelineState
     data object Initializing : VisionPipelineState
     data object PermissionRequired : VisionPipelineState
+    data object CameraOff : VisionPipelineState
     data class Running(val activeLens: CameraLens, val delegateLabel: String) : VisionPipelineState
     data class Error(val message: String) : VisionPipelineState
 }

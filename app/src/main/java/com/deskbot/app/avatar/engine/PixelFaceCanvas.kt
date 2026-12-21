@@ -122,7 +122,9 @@ fun PixelFaceCanvas(
             CELL_PRIMARY, CELL_PUPIL -> dimPrimary
             CELL_HIGHLIGHT -> secondaryColor
             CELL_ACCENT -> if (resolvedState.expression == AvatarFaceExpression.GESTURE_HEART ||
-                resolvedState.expression == AvatarFaceExpression.SHY_BLUSH
+                resolvedState.expression == AvatarFaceExpression.SHY_BLUSH ||
+                resolvedState.composedFace?.mouth == MouthPrimitive.TONGUE_OUT ||
+                resolvedState.composedFace?.effect == FaceEffectPrimitive.BLUSH
             ) {
                 blushColor
             } else {
@@ -156,7 +158,9 @@ fun PixelFaceCanvas(
             if (wave > 0.55) 1 else if (wave < -0.55) -1 else 0
         }
 
-        val useCustom = (customPack.enabled || overrideCustomPackPreview) &&
+        val composed = resolvedState.composedFace
+        val useCustom = composed == null &&
+            (customPack.enabled || overrideCustomPackPreview) &&
             (resolvedState.expression == AvatarFaceExpression.IDLE ||
                 resolvedState.expression == AvatarFaceExpression.LISTENING) &&
             !resolvedState.isSpeaking
@@ -164,16 +168,27 @@ fun PixelFaceCanvas(
         val glitchAnimPhase = ((animTimeMs / 160L) % 6L).toInt()
         val drowsyAnimPhase = ((animTimeMs / 850L) % 4L).toInt()
 
-        val (defaultLeftEye, defaultRightEye) = PixelSprites.eyesForExpression(
-            expression = resolvedState.expression,
-            animPhase = glitchAnimPhase
-        )
+        val (defaultLeftEye, defaultRightEye) = if (composed != null) {
+            PixelSprites.eyeForPrimitive(composed.leftEye, isRightEye = false, animPhase = glitchAnimPhase) to
+                PixelSprites.eyeForPrimitive(composed.rightEye, isRightEye = true, animPhase = glitchAnimPhase)
+        } else {
+            PixelSprites.eyesForExpression(
+                expression = resolvedState.expression,
+                animPhase = glitchAnimPhase
+            )
+        }
         val leftEyeStamp = if (useCustom) customPack.leftEye else defaultLeftEye
         val rightEyeStamp = if (useCustom) customPack.rightEye else defaultRightEye
-        val mouthStamp = if (useCustom) {
-            customPack.mouth
-        } else {
-            PixelSprites.mouthForState(resolvedState.expression, resolvedState.mouthShape, drowsyAnimPhase)
+        val mouthStamp = when {
+            useCustom -> customPack.mouth
+            composed != null -> {
+                if (resolvedState.isSpeaking && resolvedState.mouthShape != MouthShape.CLOSED) {
+                    PixelSprites.mouthForState(resolvedState.expression, resolvedState.mouthShape, drowsyAnimPhase)
+                } else {
+                    PixelSprites.mouthForPrimitive(composed.mouth)
+                }
+            }
+            else -> PixelSprites.mouthForState(resolvedState.expression, resolvedState.mouthShape, drowsyAnimPhase)
         }
 
         val shiftX = (if (resolvedState.followFaceOnScreen) resolvedState.eyeShiftGridX else 0) + shakeX
@@ -183,7 +198,9 @@ fun PixelFaceCanvas(
         val baseEyeY = 5 + shiftY + bobY
 
         // Draw Cool sunglasses bridge across nose (`x = 26..37, y = 7..8`)
-        if (resolvedState.expression == AvatarFaceExpression.COOL) {
+        val bothShades = (composed == null && resolvedState.expression == AvatarFaceExpression.COOL) ||
+            (composed != null && composed.leftEye == EyePrimitive.SHADES && composed.rightEye == EyePrimitive.SHADES)
+        if (bothShades) {
             for (bx in 26..37) {
                 drawGridPixel(bx, baseEyeY + 2, primaryColor, drawHalo = true)
                 drawGridPixel(bx, baseEyeY + 3, primaryColor, drawHalo = true)
@@ -191,10 +208,14 @@ fun PixelFaceCanvas(
         }
 
         // Render left & right 16x16 eye stamps with blinking compression & centered/side-looking iris
-        val disableBlink = resolvedState.expression == AvatarFaceExpression.SLEEPY ||
-            resolvedState.expression == AvatarFaceExpression.COOL ||
-            resolvedState.expression == AvatarFaceExpression.GLITCH_ERROR ||
-            resolvedState.shotTarget != null
+        val disableBlink = if (composed != null) {
+            false
+        } else {
+            resolvedState.expression == AvatarFaceExpression.SLEEPY ||
+                resolvedState.expression == AvatarFaceExpression.COOL ||
+                resolvedState.expression == AvatarFaceExpression.GLITCH_ERROR ||
+                resolvedState.shotTarget != null
+        }
         val globalBlink = if (disableBlink) 0f else blinkProgress.coerceIn(0f, 1f)
 
         // Stage 3 Reboot flicker (3.5s..4.2s) flickers ONLY the damaged eye(s)
@@ -260,18 +281,28 @@ fun PixelFaceCanvas(
             }
         }
 
-        // Perspective-accurate glance: if Left eye is hit, Right eye glances LEFT (-3); if Right hit, Left glances RIGHT (+3)
-        val leftInnerDx = if (resolvedState.shotTarget == FingerGunTarget.RIGHT) 3 else 0
-        val rightInnerDx = if (resolvedState.shotTarget == FingerGunTarget.LEFT) -3 else 0
-        val leftBlink = if (resolvedState.shotTarget == FingerGunTarget.LEFT || resolvedState.shotTarget == FingerGunTarget.BOTH) {
-            rebootBlinkVal
-        } else {
-            globalBlink
+        // Perspective-accurate glance + independent LOOK_LEFT/LOOK_RIGHT primitives & per-eye blink
+        val leftInnerDx = when {
+            resolvedState.shotTarget == FingerGunTarget.RIGHT -> 3
+            composed?.leftEye == EyePrimitive.LOOK_LEFT -> -3
+            composed?.leftEye == EyePrimitive.LOOK_RIGHT -> 3
+            else -> 0
         }
-        val rightBlink = if (resolvedState.shotTarget == FingerGunTarget.RIGHT || resolvedState.shotTarget == FingerGunTarget.BOTH) {
-            rebootBlinkVal
-        } else {
-            globalBlink
+        val rightInnerDx = when {
+            resolvedState.shotTarget == FingerGunTarget.LEFT -> -3
+            composed?.rightEye == EyePrimitive.LOOK_LEFT -> -3
+            composed?.rightEye == EyePrimitive.LOOK_RIGHT -> 3
+            else -> 0
+        }
+        val leftBlink = when {
+            resolvedState.shotTarget == FingerGunTarget.LEFT || resolvedState.shotTarget == FingerGunTarget.BOTH -> rebootBlinkVal
+            composed != null && !composed.leftEye.allowsNaturalBlink() -> 0f
+            else -> globalBlink
+        }
+        val rightBlink = when {
+            resolvedState.shotTarget == FingerGunTarget.RIGHT || resolvedState.shotTarget == FingerGunTarget.BOTH -> rebootBlinkVal
+            composed != null && !composed.rightEye.allowsNaturalBlink() -> 0f
+            else -> globalBlink
         }
 
         drawEye(leftEyeStamp, baseLeftEyeX, baseEyeY, forcedInnerDx = leftInnerDx, localBlink = leftBlink)
@@ -316,16 +347,34 @@ fun PixelFaceCanvas(
             }
         }
 
-        // Cheek blush ovals on HAPPY / GESTURE_HEART / SHY_BLUSH
+        // Cheek blush ovals on HAPPY / GESTURE_HEART / SHY_BLUSH / Composed BLUSH
         if (resolvedState.showHeartBlush) {
             val blushY = 19 + bobY
-            val alpha = if (resolvedState.expression == AvatarFaceExpression.SHY_BLUSH) 0.92f else 0.72f
+            val alpha = if (resolvedState.expression == AvatarFaceExpression.SHY_BLUSH ||
+                composed?.effect == FaceEffectPrimitive.BLUSH
+            ) {
+                0.92f
+            } else {
+                0.72f
+            }
             for (dx in 0..4) {
                 drawGridPixel(6 + dx, blushY, blushColor.copy(alpha = alpha))
                 drawGridPixel(6 + dx, blushY + 1, blushColor.copy(alpha = alpha))
                 drawGridPixel(53 + dx, blushY, blushColor.copy(alpha = alpha))
                 drawGridPixel(53 + dx, blushY + 1, blushColor.copy(alpha = alpha))
             }
+        }
+
+        // Anime anger pop vein mark
+        if (resolvedState.showAngerVein) {
+            drawAngerVeinGlyph(55, 2, blushColor, secondaryColor, ::drawGridPixel)
+        }
+
+        // Composed electric sparks around both eyes
+        if (resolvedState.showComposedElectricSparks) {
+            val sparkCycle = ((animTimeMs / 220L) % 4L).toInt()
+            drawElectricSparks(10, 5, sparkCycle, primaryColor, secondaryColor, ::drawGridPixel)
+            drawElectricSparks(38, 5, (sparkCycle + 2) % 4, primaryColor, secondaryColor, ::drawGridPixel)
         }
 
         // Sparkle stars on HAPPY / THUMBS_UP / STARSTRUCK
@@ -552,4 +601,22 @@ private fun drawSweatDropGlyph(
     drawPixel(x + 1, y + 2, dropColor, true)
     drawPixel(x + 2, y + 2, dropColor, true)
     drawPixel(x + 1, y + 3, dropColor, true)
+}
+
+private fun drawAngerVeinGlyph(
+    x: Int,
+    y: Int,
+    veinColor: Color,
+    highlightColor: Color,
+    drawPixel: (Int, Int, Color, Boolean) -> Unit
+) {
+    // Classic 5x5 anime anger pop mark
+    drawPixel(x, y, veinColor, true)
+    drawPixel(x + 1, y + 1, highlightColor, true)
+    drawPixel(x + 4, y, veinColor, true)
+    drawPixel(x + 3, y + 1, highlightColor, true)
+    drawPixel(x, y + 4, veinColor, true)
+    drawPixel(x + 1, y + 3, highlightColor, true)
+    drawPixel(x + 4, y + 4, veinColor, true)
+    drawPixel(x + 3, y + 3, highlightColor, true)
 }

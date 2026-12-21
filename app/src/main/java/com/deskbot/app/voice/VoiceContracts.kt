@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Lifecycle state for the Phase 4 Gemini Live bidirectional voice assistant.
+ * Lifecycle state for the Phase 4+ Gemini Live bidirectional voice assistant.
  */
 enum class VoiceState(val hudLabel: String) {
     OFFLINE("OFF"),
@@ -24,7 +24,7 @@ enum class VoiceState(val hudLabel: String) {
 }
 
 /**
- * Live audio/caption/mute snapshot exposed for the landscape HUD & Phase 5 avatar.
+ * Live audio/caption/mute snapshot exposed for the landscape HUD, floating overlay & pixel face.
  */
 data class VoiceLiveSnapshot(
     val userCaption: String = "",
@@ -33,6 +33,7 @@ data class VoiceLiveSnapshot(
     val micAudioLevel: Float = 0f,
     val voiceLatencyMs: Long = 0L,
     val isMuted: Boolean = false,
+    val isFreshStartSession: Boolean = false,
     val errorMessage: String? = null,
     val isWaitingForGestureAnswer: Boolean = false,
     val audioHardwareReady: Boolean = false,
@@ -50,9 +51,8 @@ sealed interface VoiceEvent {
 }
 
 /**
- * Phase 3 -> Phase 4 bridge enabling the voice subsystem to subscribe directly to
- * unrecognized hand poses (`UnknownGestureHeld`) so DeskBot can ask the user what a
- * gesture means and save it.
+ * Phase 3 -> Phase 4+ bridge enabling the voice subsystem to subscribe directly to
+ * unrecognized hand poses (`UnknownGestureHeld`) and finger-gun shot events.
  */
 interface VoiceGesturePromptBridge {
     val unknownGesturePrompts: SharedFlow<GestureEvent.UnknownGestureHeld>
@@ -84,14 +84,14 @@ class SharedVoiceGesturePromptBridge : VoiceGesturePromptBridge {
 }
 
 /**
- * Contract for the Phase 4 Gemini Live bidirectional voice companion subsystem.
+ * Contract for the Gemini Live bidirectional voice companion subsystem.
  */
 interface VoiceAssistantEngine {
     val state: StateFlow<VoiceState>
     val liveSnapshot: StateFlow<VoiceLiveSnapshot>
     val events: Flow<VoiceEvent>
 
-    suspend fun startSession()
+    suspend fun startSession(freshStart: Boolean = false)
     suspend fun stopSession()
     fun setMuted(muted: Boolean)
     fun toggleMute(): Boolean
@@ -115,7 +115,10 @@ class GeminiLiveVoiceStub(
     private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 8)
     override val events: Flow<VoiceEvent> = _events.asSharedFlow()
 
-    override suspend fun startSession() = Unit
+    override suspend fun startSession(freshStart: Boolean) {
+        _liveSnapshot.value = _liveSnapshot.value.copy(isFreshStartSession = freshStart)
+    }
+
     override suspend fun stopSession() {
         _state.value = VoiceState.OFFLINE
     }

@@ -261,7 +261,7 @@ class MediaPipeHandTracker(
     }
 
     companion object {
-        private const val TAG = "DeskBotVision"
+        private const val TAG = "SparkVision"
         const val MODEL_ASSET_PATH = "hand_landmarker.task"
         const val MIN_DETECTION_CONFIDENCE = 0.38f
         const val MIN_PRESENCE_CONFIDENCE = 0.38f

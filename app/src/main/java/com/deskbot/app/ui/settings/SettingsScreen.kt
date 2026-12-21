@@ -78,7 +78,9 @@ fun SettingsScreen(
     onToggleAllowAiEmotionControl: (Boolean) -> Unit,
     onTogglePlayRetroSfx: (Boolean) -> Unit,
     onOpenPixelStudio: () -> Unit,
+    onOpenFreeMixStudio: () -> Unit,
     onOpenFacesGuide: () -> Unit,
+    onToggleCameraSensor: (Boolean) -> Unit,
     onToggleCameraOverlay: (Boolean) -> Unit,
     onToggleMotorTelemetry: (Boolean) -> Unit,
     onToggleFaceContours: (Boolean) -> Unit,
@@ -94,7 +96,11 @@ fun SettingsScreen(
     onToggleReactAbsenceAppearance: (Boolean) -> Unit,
     onToggleEmpatheticCheckIns: (Boolean) -> Unit,
     onToggleLocalPhoneControl: (Boolean) -> Unit,
+    onCompressMemoryNow: () -> Unit,
+    onStartFreshSession: () -> Unit,
+    onDeleteMemoryFact: (String) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onOpenWriteSettingsPermission: () -> Unit,
     onStartFaceEnrollment: (String) -> Unit,
     onDeleteFaceProfile: (String) -> Unit,
@@ -149,11 +155,11 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "DESKBOT // SETTINGS",
+                        text = "SPARK // SETTINGS",
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "PHASE 1–5 COMPANION FACE, VISION, VOICE & CONTROL",
+                        text = "PHASE 1–5.5 COMPANION FACE, MEMORY, VISION, VOICE & OVERLAY",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
@@ -267,8 +273,17 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 text = if (uiState.customPixelPack.enabled) "Studio (Custom)" else "Open Studio",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = Color.Black
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFreeMixStudio,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Free-Mix Composer",
+                                style = MaterialTheme.typography.labelSmall
                             )
                         }
                         OutlinedButton(
@@ -276,8 +291,8 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "Faces & Trigger Guide",
-                                style = MaterialTheme.typography.labelMedium
+                                text = "Faces Guide",
+                                style = MaterialTheme.typography.labelSmall
                             )
                         }
                     }
@@ -285,8 +300,15 @@ fun SettingsScreen(
 
                 SectionCard(title = "VISION & HUD OVERLAY") {
                     SettingSwitchRow(
+                        title = "Camera Sensor (Settings Only)",
+                        subtitle = "OFF completely unbinds CameraX, removes the green privacy dot, and pauses presence triggers while keeping voice, face, memory & phone control running.",
+                        checked = uiState.settings.cameraSensorEnabled,
+                        onCheckedChange = onToggleCameraSensor
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
                         title = "Show Camera Feed & Debug HUD",
-                        subtitle = "Switches between Full Camera Debug HUD (ON) and Pixel-Art Face (OFF). Background tracking stays active either way.",
+                        subtitle = "Switches between Full Camera Debug HUD (ON) and Pixel-Art Face (OFF). Background tracking stays active when Camera Sensor is ON.",
                         checked = uiState.settings.showCameraOverlay,
                         onCheckedChange = onToggleCameraOverlay
                     )
@@ -431,7 +453,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     SettingSwitchRow(
                         title = "Show Live Voice Captions",
-                        subtitle = "Render live user & DeskBot speech subtitles along the HUD bottom.",
+                        subtitle = "Render live user & Spark speech subtitles along the HUD bottom.",
                         checked = uiState.settings.showLiveVoiceCaptions,
                         onCheckedChange = onToggleLiveCaptions
                     )
@@ -474,7 +496,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     SettingSwitchRow(
                         title = "Enable Local Phone Control",
-                        subtitle = "Allow DeskBot Live tools to adjust this phone's volume, media, torch, apps & navigation.",
+                        subtitle = "Allow Spark Live tools to read/control UI, volume, media, torch, apps & navigation on this phone.",
                         checked = uiState.settings.enableLocalPhoneControl,
                         onCheckedChange = onToggleLocalPhoneControl
                     )
@@ -482,7 +504,7 @@ fun SettingsScreen(
 
                 SectionCard(title = "PHONE CONTROL PERMISSIONS") {
                     PermissionRow(
-                        name = "DeskBot Accessibility Service (Tier 2 Nav)",
+                        name = "Spark Accessibility Service (Screen Control)",
                         granted = uiState.permissions.accessibilityEnabled,
                         grantedLabel = "ENABLED",
                         deniedLabel = "DISABLED",
@@ -499,6 +521,15 @@ fun SettingsScreen(
                     OutlinedButton(onClick = onOpenAppSettings) {
                         Text("Open App Info", style = MaterialTheme.typography.labelSmall)
                     }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PermissionRow(
+                        name = "Display Over Other Apps (Floating Bubble)",
+                        granted = uiState.permissions.overlayGranted,
+                        grantedLabel = "GRANTED",
+                        deniedLabel = "REQUIRED FOR MINI",
+                        onGrant = onOpenOverlaySettings,
+                        onOpenSettings = onOpenOverlaySettings
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     PermissionRow(
                         name = "Modify System Settings (Brightness)",
@@ -676,15 +707,146 @@ fun SettingsScreen(
                     )
                 }
 
+                SectionCard(title = "SPARK MEMORY (${uiState.memorySnapshot.facts.size} FACTS · ${uiState.memorySnapshot.sessionCount} SESSIONS)") {
+                    val mem = uiState.memorySnapshot
+                    Text(
+                        text = "Folder: ${mem.folderPathLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DeskBotColors.LimeTrack
+                    )
+                    if (mem.mirrorPathLabel.isNotBlank()) {
+                        Text(
+                            text = "Mirror: ${mem.mirrorPathLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DeskBotColors.TextSecondary
+                        )
+                    }
+                    if (mem.isFreshStartActive) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "ACTIVE NOW: FRESH START (Isolated Single Session — Permanent History Safe)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DeskBotColors.AmberWarn
+                        )
+                    }
+                    if (mem.lastCompressionNote.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = mem.lastCompressionNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DeskBotColors.TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onCompressMemoryNow,
+                            enabled = !mem.isCompressing,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeskBotColors.LimeTrack,
+                                contentColor = DeskBotColors.BlackVoid
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (mem.isCompressing) "Compressing..." else "Compress Memory Now",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.Black
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onStartFreshSession,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Fresh Start (This Session Only)",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+
+                    if (mem.facts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Stored Core Facts (${mem.facts.size})", style = MaterialTheme.typography.labelMedium, color = DeskBotColors.TextPrimary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(136.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            mem.facts.reversed().forEach { item ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(DeskBotColors.SurfaceElevated)
+                                        .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.category,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = DeskBotColors.LimeTrack
+                                        )
+                                        Text(
+                                            text = item.fact,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = DeskBotColors.TextPrimary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteMemoryFact(item.id) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "Delete fact",
+                                            tint = DeskBotColors.CoralError,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (mem.compressedHistoryMarkdown.removePrefix("# Spark Memory History").isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Compressed History", style = MaterialTheme.typography.labelMedium, color = DeskBotColors.TextPrimary)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(96.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(DeskBotColors.SurfaceElevated)
+                                .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = mem.compressedHistoryMarkdown,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DeskBotColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+
                 SectionCard(title = "MODULAR SUBSYSTEM MAP") {
                     Text(
-                        text = "ACTIVE NOW:  core/config · vision (FACS Emotion) · voice (Low-Latency Live) · social · devicecontrol",
+                        text = "ACTIVE NOW:  core/config · vision · voice · memory · social · avatar (Free-Mix) · devicecontrol · overlay",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "STUBS READY: avatar (Ph.5 Pixel Face) · smarthome (Ph.6) · hardware (Ph.10–12)",
+                        text = "STUBS READY: smarthome (Ph.6) · hardware (Ph.10–12)",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.TextSecondary
                     )

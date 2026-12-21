@@ -23,6 +23,8 @@ interface VisionPipeline {
 
     fun switchCamera(): CameraLens
     fun updatePreviewSurface(previewView: PreviewView?)
+    fun setCameraSensorEnabled(enabled: Boolean) = Unit
+    fun setPausedForMinimize(paused: Boolean) = Unit
     fun setBlendshapesEnabled(enabled: Boolean)
     fun setHandTrackingEnabled(enabled: Boolean)
     fun setGloveAssistedHandTracking(enabled: Boolean)

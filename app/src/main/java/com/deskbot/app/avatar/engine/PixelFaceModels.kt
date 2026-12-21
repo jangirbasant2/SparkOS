@@ -77,6 +77,178 @@ enum class AvatarFaceExpression(val displayLabel: String) {
     }
 }
 
+enum class EyePrimitive {
+    NORMAL,
+    HAPPY_ARC,
+    WIDE,
+    SQUINT,
+    WINK,
+    ANGRY_SLANT,
+    SAD_DROOP,
+    HEART,
+    STAR,
+    SHADES,
+    SLEEPY,
+    X_DAMAGED,
+    CURIOUS_RAISED,
+    SPIRAL,
+    LOOK_LEFT,
+    LOOK_RIGHT;
+
+    fun allowsNaturalBlink(): Boolean = when (this) {
+        WINK, SLEEPY, SHADES, X_DAMAGED, HAPPY_ARC -> false
+        else -> true
+    }
+
+    companion object {
+        fun fromNameOrAlias(raw: String): EyePrimitive? {
+            val norm = raw.trim().uppercase()
+                .replace("-", "_")
+                .replace(" ", "_")
+            return when (norm) {
+                "NORMAL", "IDLE", "OPEN", "DEFAULT" -> NORMAL
+                "HAPPY_ARC", "HAPPY", "SMILE", "ARC", "CHEEKY_ARC" -> HAPPY_ARC
+                "WIDE", "SURPRISED", "SHOCKED", "BIG" -> WIDE
+                "SQUINT", "NARROW", "SUSPICIOUS", "FOCUSED" -> SQUINT
+                "WINK", "WINKING" -> WINK
+                "ANGRY_SLANT", "ANGRY", "GRUMPY", "FURROWED" -> ANGRY_SLANT
+                "SAD_DROOP", "SAD", "EMPATHETIC", "WORRIED", "PUPPY" -> SAD_DROOP
+                "HEART", "LOVE" -> HEART
+                "STAR", "STARSTRUCK", "SPARKLE" -> STAR
+                "SHADES", "COOL", "SUNGLASSES" -> SHADES
+                "SLEEPY", "CLOSED", "SLEEP", "DROWSY" -> SLEEPY
+                "X_DAMAGED", "X", "DAMAGED", "KO", "CROSS" -> X_DAMAGED
+                "CURIOUS_RAISED", "CURIOUS", "RAISED", "BROW_UP" -> CURIOUS_RAISED
+                "SPIRAL", "DIZZY", "SWIRL", "HYPNO", "CONFUSED" -> SPIRAL
+                "LOOK_LEFT", "LEFT", "SIDE_EYE_LEFT" -> LOOK_LEFT
+                "LOOK_RIGHT", "RIGHT", "SIDE_EYE_RIGHT" -> LOOK_RIGHT
+                else -> entries.firstOrNull { it.name == norm }
+            }
+        }
+    }
+}
+
+enum class MouthPrimitive {
+    NEUTRAL,
+    SMILE,
+    BIG_GRIN,
+    SMIRK_LEFT,
+    SMIRK_RIGHT,
+    FROWN,
+    OPEN_O,
+    CAT_W,
+    ZIGZAG,
+    TONGUE_OUT,
+    FLAT,
+    SMALL_DOT,
+    YAWN,
+    POUT;
+
+    val isCheerful: Boolean
+        get() = this == SMILE || this == BIG_GRIN || this == CAT_W ||
+            this == TONGUE_OUT || this == SMIRK_LEFT || this == SMIRK_RIGHT
+
+    companion object {
+        fun fromNameOrAlias(raw: String): MouthPrimitive? {
+            val norm = raw.trim().uppercase()
+                .replace("-", "_")
+                .replace(" ", "_")
+            return when (norm) {
+                "NEUTRAL", "IDLE", "CALM", "DEFAULT" -> NEUTRAL
+                "SMILE", "HAPPY" -> SMILE
+                "BIG_GRIN", "GRIN", "LAUGH", "EXCITED" -> BIG_GRIN
+                "SMIRK_LEFT", "LEFT_SMIRK" -> SMIRK_LEFT
+                "SMIRK_RIGHT", "SMIRK", "RIGHT_SMIRK" -> SMIRK_RIGHT
+                "FROWN", "SAD", "STERN", "ANGRY" -> FROWN
+                "OPEN_O", "O", "SURPRISED", "WOW", "GASP" -> OPEN_O
+                "CAT_W", "CAT", "UWU", "OWO", "W", "COLON_THREE" -> CAT_W
+                "ZIGZAG", "WAVY", "GLITCH", "NERVOUS", "ZAP" -> ZIGZAG
+                "TONGUE_OUT", "TONGUE", "BLEP", "SILLY" -> TONGUE_OUT
+                "FLAT", "LINE", "BORED", "SLEEPY" -> FLAT
+                "SMALL_DOT", "DOT", "TINY_O", "CURIOUS" -> SMALL_DOT
+                "YAWN", "YAWNING", "TIRED" -> YAWN
+                "POUT", "POUTING", "SULK" -> POUT
+                else -> entries.firstOrNull { it.name == norm }
+            }
+        }
+    }
+}
+
+enum class FaceEffectPrimitive {
+    NONE,
+    BLUSH,
+    SWEAT_DROP,
+    SPARKLES,
+    QUESTION,
+    EXCLAMATION,
+    ANGER_VEIN,
+    ZZZ,
+    LIGHTNING,
+    ELECTRIC_SPARKS;
+
+    companion object {
+        fun fromNameOrAlias(raw: String?): FaceEffectPrimitive? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return NONE
+            val norm = trimmed.uppercase()
+                .replace("-", "_")
+                .replace(" ", "_")
+            return when (norm) {
+                "NONE", "OFF", "CLEAR" -> NONE
+                "BLUSH", "SHY", "CHEEKS" -> BLUSH
+                "SWEAT_DROP", "SWEAT", "NERVOUS" -> SWEAT_DROP
+                "SPARKLES", "SPARKLE", "STARS" -> SPARKLES
+                "QUESTION", "QUESTION_MARK", "CONFUSED" -> QUESTION
+                "EXCLAMATION", "EXCLAMATION_MARK", "SHOCK", "BANG" -> EXCLAMATION
+                "ANGER_VEIN", "VEIN", "ANNOYED", "IRKED" -> ANGER_VEIN
+                "ZZZ", "SLEEP", "SLEEPY" -> ZZZ
+                "LIGHTNING", "BOLT", "CHARGE", "ENERGY" -> LIGHTNING
+                "ELECTRIC_SPARKS", "SPARKS", "ZAP", "SHORT_CIRCUIT" -> ELECTRIC_SPARKS
+                else -> entries.firstOrNull { it.name == norm }
+            }
+        }
+    }
+}
+
+data class ComposedFaceSpec(
+    val leftEye: EyePrimitive = EyePrimitive.NORMAL,
+    val rightEye: EyePrimitive = EyePrimitive.NORMAL,
+    val mouth: MouthPrimitive = MouthPrimitive.NEUTRAL,
+    val effect: FaceEffectPrimitive = FaceEffectPrimitive.NONE
+) {
+    fun summaryLabel(): String = buildString {
+        append(leftEye.name)
+        append("+")
+        append(rightEye.name)
+        append("/")
+        append(mouth.name)
+        if (effect != FaceEffectPrimitive.NONE) {
+            append("+")
+            append(effect.name)
+        }
+    }
+
+    companion object {
+        fun parse(
+            leftEyeRaw: String,
+            rightEyeRaw: String,
+            mouthRaw: String,
+            effectRaw: String? = null
+        ): ComposedFaceSpec? {
+            val left = EyePrimitive.fromNameOrAlias(leftEyeRaw) ?: return null
+            val right = EyePrimitive.fromNameOrAlias(rightEyeRaw) ?: return null
+            val mouth = MouthPrimitive.fromNameOrAlias(mouthRaw) ?: return null
+            val effect = FaceEffectPrimitive.fromNameOrAlias(effectRaw) ?: return null
+            return ComposedFaceSpec(
+                leftEye = left,
+                rightEye = right,
+                mouth = mouth,
+                effect = effect
+            )
+        }
+    }
+}
+
 enum class MouthShape {
     CLOSED,
     SMALL_OVAL,
@@ -189,12 +361,15 @@ data class AvatarSensorInputs(
     val localHourOfDay: Int = 12,
     val localMinuteOfDay: Int = 0,
     val aiEmotionOverride: AvatarFaceExpression? = null,
+    val aiComposedFaceOverride: ComposedFaceSpec? = null,
     val overrideExpression: AvatarFaceExpression? = null,
+    val overrideComposedFace: ComposedFaceSpec? = null,
     val overrideSpeakingPreview: Boolean = false
 )
 
 data class AvatarResolvedState(
     val expression: AvatarFaceExpression = AvatarFaceExpression.IDLE,
+    val composedFace: ComposedFaceSpec? = null,
     val activeSpecId: String = "NEUTRAL",
     val activeReason: String = "Idle default",
     val followFaceOnScreen: Boolean = false,
@@ -215,9 +390,11 @@ data class AvatarResolvedState(
     val showSweatDrop: Boolean = false,
     val showSparkleOverlay: Boolean = false,
     val showHeartBlush: Boolean = false,
+    val showAngerVein: Boolean = false,
     val showLowBatteryIcon: Boolean = false,
     val showChargingBolt: Boolean = false,
     val showGlitchEffect: Boolean = false,
+    val showComposedElectricSparks: Boolean = false,
     val equalizerBars: List<Float> = List(EQUALIZER_BAR_COUNT) { 0f }
 ) {
     companion object {
@@ -295,7 +472,8 @@ object AvatarStateResolver {
         val expression: AvatarFaceExpression,
         val specId: String,
         val reason: String,
-        val isAiDriven: Boolean = false
+        val isAiDriven: Boolean = false,
+        val composedFace: ComposedFaceSpec? = null
     )
 
     /**
@@ -315,6 +493,7 @@ object AvatarStateResolver {
     ): AvatarResolvedState {
         val resolution = resolveWithReason(inputs)
         val expression = resolution.expression
+        val composedFace = resolution.composedFace
 
         val effectiveGazeX: Float
         val effectiveGazeY: Float
@@ -349,12 +528,16 @@ object AvatarStateResolver {
 
         val isSpeaking = inputs.voiceState == VoiceState.SPEAKING || inputs.overrideSpeakingPreview
         val isListening = inputs.voiceState == VoiceState.LISTENING
-        val isCheerful = expression == AvatarFaceExpression.HAPPY ||
-            expression == AvatarFaceExpression.GESTURE_HEART ||
-            expression == AvatarFaceExpression.GESTURE_SPARKLE ||
-            expression == AvatarFaceExpression.STARSTRUCK ||
-            expression == AvatarFaceExpression.SHY_BLUSH ||
-            expression == AvatarFaceExpression.WINK
+        val isCheerful = if (composedFace != null) {
+            composedFace.mouth.isCheerful
+        } else {
+            expression == AvatarFaceExpression.HAPPY ||
+                expression == AvatarFaceExpression.GESTURE_HEART ||
+                expression == AvatarFaceExpression.GESTURE_SPARKLE ||
+                expression == AvatarFaceExpression.STARSTRUCK ||
+                expression == AvatarFaceExpression.SHY_BLUSH ||
+                expression == AvatarFaceExpression.WINK
+        }
 
         val effectiveTtsLevel = if (inputs.overrideSpeakingPreview) 0.35f else inputs.ttsAudioLevel
         val mouthShape = mapAudioRmsToMouthShape(
@@ -367,20 +550,35 @@ object AvatarStateResolver {
             inputs.lastSuddenEventAtMs > 0L &&
             (inputs.nowMs - inputs.lastSuddenEventAtMs) in 0L..SUDDEN_JUMP_DURATION_MS
 
-        val showZzz = expression == AvatarFaceExpression.SLEEPY
-        val showSpark = expression == AvatarFaceExpression.SURPRISED &&
-            (isSuddenJumpWindow || inputs.overrideExpression == AvatarFaceExpression.SURPRISED)
-        val showQuestion = expression == AvatarFaceExpression.CURIOUS
-        val showSweat = expression == AvatarFaceExpression.NERVOUS_AIM
-        val showSparkle = expression == AvatarFaceExpression.GESTURE_SPARKLE ||
-            expression == AvatarFaceExpression.HAPPY ||
-            expression == AvatarFaceExpression.STARSTRUCK
-        val showBlush = expression == AvatarFaceExpression.GESTURE_HEART ||
-            expression == AvatarFaceExpression.SHY_BLUSH ||
-            expression == AvatarFaceExpression.HAPPY
+        val fx = composedFace?.effect
+        val showZzz = if (composedFace != null) fx == FaceEffectPrimitive.ZZZ else expression == AvatarFaceExpression.SLEEPY
+        val showSpark = if (composedFace != null) {
+            fx == FaceEffectPrimitive.EXCLAMATION
+        } else {
+            expression == AvatarFaceExpression.SURPRISED &&
+                (isSuddenJumpWindow || inputs.overrideExpression == AvatarFaceExpression.SURPRISED)
+        }
+        val showQuestion = if (composedFace != null) fx == FaceEffectPrimitive.QUESTION else expression == AvatarFaceExpression.CURIOUS
+        val showSweat = if (composedFace != null) fx == FaceEffectPrimitive.SWEAT_DROP else expression == AvatarFaceExpression.NERVOUS_AIM
+        val showSparkle = if (composedFace != null) {
+            fx == FaceEffectPrimitive.SPARKLES
+        } else {
+            expression == AvatarFaceExpression.GESTURE_SPARKLE ||
+                expression == AvatarFaceExpression.HAPPY ||
+                expression == AvatarFaceExpression.STARSTRUCK
+        }
+        val showBlush = if (composedFace != null) {
+            fx == FaceEffectPrimitive.BLUSH
+        } else {
+            expression == AvatarFaceExpression.GESTURE_HEART ||
+                expression == AvatarFaceExpression.SHY_BLUSH ||
+                expression == AvatarFaceExpression.HAPPY
+        }
+        val showAngerVein = composedFace != null && fx == FaceEffectPrimitive.ANGER_VEIN
         val showLowBatt = expression == AvatarFaceExpression.LOW_BATTERY
-        val showCharging = expression == AvatarFaceExpression.CHARGING
+        val showCharging = if (composedFace != null) fx == FaceEffectPrimitive.LIGHTNING else expression == AvatarFaceExpression.CHARGING
         val showGlitch = expression == AvatarFaceExpression.GLITCH_ERROR
+        val showComposedSparks = composedFace != null && fx == FaceEffectPrimitive.ELECTRIC_SPARKS
 
         val eqBars = buildEqualizerBars(
             micLevel = inputs.micAudioLevel,
@@ -393,6 +591,7 @@ object AvatarStateResolver {
             expression == AvatarFaceExpression.GLITCH_ERROR ||
             expression == AvatarFaceExpression.CHARGING ||
             resolution.isAiDriven ||
+            composedFace != null ||
             inputs.overrideExpression != null
 
         val finalSpecId = if (isSpeaking && !keepOwnSpec) "SPEAKING" else resolution.specId
@@ -404,6 +603,7 @@ object AvatarStateResolver {
 
         return AvatarResolvedState(
             expression = expression,
+            composedFace = composedFace,
             activeSpecId = finalSpecId,
             activeReason = finalReason,
             followFaceOnScreen = inputs.followFaceOnScreen,
@@ -424,9 +624,11 @@ object AvatarStateResolver {
             showSweatDrop = showSweat,
             showSparkleOverlay = showSparkle,
             showHeartBlush = showBlush,
+            showAngerVein = showAngerVein,
             showLowBatteryIcon = showLowBatt,
             showChargingBolt = showCharging,
             showGlitchEffect = showGlitch,
+            showComposedElectricSparks = showComposedSparks,
             equalizerBars = eqBars
         )
     }
@@ -437,6 +639,14 @@ object AvatarStateResolver {
 
     private fun resolveWithReason(inputs: AvatarSensorInputs): ExpressionResolution {
         // 0. Explicit Studio / Guide Test / Direct Voice override
+        inputs.overrideComposedFace?.let { composed ->
+            return ExpressionResolution(
+                expression = AvatarFaceExpression.PLAYFUL,
+                specId = "COMPOSED_FACE",
+                reason = "Free-Mix Preview (${composed.summaryLabel()})",
+                composedFace = composed
+            )
+        }
         inputs.overrideExpression?.let { expr ->
             val spec = AvatarExpressionCatalog.specForExpression(expr, inputs.overrideSpeakingPreview)
             return ExpressionResolution(expr, spec.id, "Preview / manual override (${spec.displayName})")
@@ -485,15 +695,26 @@ object AvatarStateResolver {
             return ExpressionResolution(AvatarFaceExpression.SHY_BLUSH, "SHY_BLUSH", "Post-Heart blush follow-through")
         }
 
-        // 4. AI_EXPRESSED_EMOTION (Gemini set_bot_emotion / transcript sentiment backup)
-        if (inputs.allowAiEmotionControl && inputs.aiEmotionOverride != null) {
-            val spec = AvatarExpressionCatalog.specForExpression(inputs.aiEmotionOverride, isSpeaking = false)
-            return ExpressionResolution(
-                expression = inputs.aiEmotionOverride,
-                specId = spec.id,
-                reason = "AI emotion (${spec.displayName})",
-                isAiDriven = true
-            )
+        // 4. AI_EXPRESSED_EMOTION (Gemini compose_face OR set_bot_emotion / transcript sentiment backup)
+        if (inputs.allowAiEmotionControl) {
+            inputs.aiComposedFaceOverride?.let { composed ->
+                return ExpressionResolution(
+                    expression = AvatarFaceExpression.PLAYFUL,
+                    specId = "COMPOSED_FACE",
+                    reason = "AI composed face (${composed.summaryLabel()})",
+                    isAiDriven = true,
+                    composedFace = composed
+                )
+            }
+            inputs.aiEmotionOverride?.let { aiExpr ->
+                val spec = AvatarExpressionCatalog.specForExpression(aiExpr, isSpeaking = false)
+                return ExpressionResolution(
+                    expression = aiExpr,
+                    specId = spec.id,
+                    reason = "AI emotion (${spec.displayName})",
+                    isAiDriven = true
+                )
+            }
         }
 
         // 5. PHONE_ACTION_FEEDBACK

@@ -1,6 +1,6 @@
-# DeskBot Pixel Art Creation Guide (`PIXEL_ART_GUIDE.md`)
+# Spark Pixel Art & Free-Mix Guide (`PIXEL_ART_GUIDE.md`)
 
-Use this guide when creating custom sprites in external pixel-art tools (Aseprite, LibreSprite, Pixilart, Piskel) or using the built-in **Pixel Face Studio** (`Settings -> Open Studio`) and **Faces & Trigger Guide**.
+Use this guide when creating custom sprites in external pixel-art tools (Aseprite, LibreSprite, Pixilart, Piskel) or using the built-in **Pixel Face Studio** (`Settings -> Open Studio` / `Free-Mix Composer`) and **Faces & Trigger Guide**.
 
 ---
 

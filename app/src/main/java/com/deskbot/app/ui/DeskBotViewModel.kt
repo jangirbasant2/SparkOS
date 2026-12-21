@@ -3,6 +3,8 @@ package com.deskbot.app.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -14,6 +16,7 @@ import com.deskbot.app.avatar.AvatarState
 import com.deskbot.app.avatar.engine.AvatarExpressionSpec
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarResolvedState
+import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.engine.CustomPixelPack
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
 import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
@@ -34,6 +37,8 @@ import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.devicecontrol.PhoneActionToast
 import com.deskbot.app.hardware.PanTiltCommand
 import com.deskbot.app.hardware.RobotActuatorController
+import com.deskbot.app.memory.SparkMemoryManager
+import com.deskbot.app.memory.SparkMemoryUiSnapshot
 import com.deskbot.app.social.SocialCompanionEngine
 import com.deskbot.app.social.SocialStateSnapshot
 import com.deskbot.app.vision.VisionPipeline
@@ -55,6 +60,7 @@ import com.deskbot.app.voice.VoiceState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -85,17 +91,23 @@ data class DeskBotUiState(
     val voiceState: VoiceState = VoiceState.OFFLINE,
     val voiceLive: VoiceLiveSnapshot = VoiceLiveSnapshot(),
     val showVoiceMissingKeyBanner: Boolean = false,
+    val showOverlayPermissionBanner: Boolean = false,
     val socialState: SocialStateSnapshot = SocialStateSnapshot(),
     val phoneActionToast: PhoneActionToast? = null,
     val avatarState: AvatarState = AvatarState(),
     val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
-    val customPixelPack: CustomPixelPack = CustomPixelPack()
+    val customPixelPack: CustomPixelPack = CustomPixelPack(),
+    val memorySnapshot: SparkMemoryUiSnapshot = SparkMemoryUiSnapshot(),
+    val isMinimized: Boolean = false,
+    val studioOpenInFreeMix: Boolean = false
 )
 
 private data class Phase5AvatarSlice(
     val avatarState: AvatarState = AvatarState(),
     val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
-    val customPack: CustomPixelPack = CustomPixelPack()
+    val customPack: CustomPixelPack = CustomPixelPack(),
+    val memorySnapshot: SparkMemoryUiSnapshot = SparkMemoryUiSnapshot(),
+    val extraFlags: Pair<Boolean, Boolean> = false to false
 )
 
 private data class Phase3UiSlice(
@@ -129,7 +141,12 @@ class DeskBotViewModel(
     private val customGestureRepository: CustomGestureRepository,
     private val voiceGestureBridge: VoiceGesturePromptBridge,
     private val batteryStatusMonitor: BatteryStatusMonitor,
-    private val retroSfxPlayer: RetroSoundEffectPlayer
+    private val retroSfxPlayer: RetroSoundEffectPlayer,
+    private val memoryManager: SparkMemoryManager,
+    private val isMinimizedFlow: StateFlow<Boolean>,
+    val windowMinimizeRequests: SharedFlow<Boolean>,
+    private val onMinimizeApp: () -> Boolean,
+    private val onMaximizeApp: () -> Boolean
 ) : ViewModel() {
 
     private val _route = MutableStateFlow(DeskBotRoute.HUD)
@@ -138,12 +155,15 @@ class DeskBotViewModel(
     private val _apiKeyStatus = MutableStateFlow<ApiKeyStatus>(ApiKeyStatus.Idle)
     private val _unknownGesturePrompt = MutableStateFlow<GestureEvent.UnknownGestureHeld?>(null)
     private val _showVoiceMissingKeyBanner = MutableStateFlow(false)
+    private val _showOverlayPermissionBanner = MutableStateFlow(false)
     private val _phoneActionToast = MutableStateFlow<PhoneActionToast?>(null)
+    private val _studioOpenInFreeMix = MutableStateFlow(false)
 
     private var unknownPromptDismissJob: Job? = null
     private var enrollmentAckJob: Job? = null
     private var phoneToastDismissJob: Job? = null
     private var pendingVoiceStartAfterMicGrant = false
+    private var pendingFreshStartAfterMicGrant = false
 
     private val coreFlow = combine(
         _route,
@@ -194,9 +214,17 @@ class DeskBotViewModel(
     private val phase5AvatarFlow = combine(
         avatarController.avatarState,
         avatarController.resolvedState,
-        customPixelPackRepository.pack
-    ) { avState, resolved, pack ->
-        Phase5AvatarSlice(avState, resolved, pack)
+        customPixelPackRepository.pack,
+        memoryManager.uiSnapshot,
+        combine(_showOverlayPermissionBanner, isMinimizedFlow, _studioOpenInFreeMix) { ov, min, free ->
+            Triple(ov, min, free)
+        }
+    ) { avState, resolved, pack, memSnap, extra ->
+        Triple(
+            Phase5AvatarSlice(avState, resolved, pack, memSnap, extra.first to extra.second),
+            extra.third,
+            Unit
+        )
     }
 
     val uiState: StateFlow<DeskBotUiState> = combine(
@@ -222,11 +250,17 @@ class DeskBotViewModel(
             )
         },
         phase5AvatarFlow
-    ) { partial, avatarSlice ->
+    ) { partial, avatarTriple ->
+        val avatarSlice = avatarTriple.first
+        val freeMixOpen = avatarTriple.second
         partial.copy(
             avatarState = avatarSlice.avatarState,
             avatarResolved = avatarSlice.avatarResolved,
-            customPixelPack = avatarSlice.customPack
+            customPixelPack = avatarSlice.customPack,
+            memorySnapshot = avatarSlice.memorySnapshot,
+            showOverlayPermissionBanner = avatarSlice.extraFlags.first,
+            isMinimized = avatarSlice.extraFlags.second,
+            studioOpenInFreeMix = freeMixOpen
         )
     }.stateIn(
         scope = viewModelScope,
@@ -236,12 +270,12 @@ class DeskBotViewModel(
             apiKeyDraft = settingsRepository.getGeminiApiKey(),
             enrolledFaces = faceProfileRepository.profiles.value,
             customGestures = customGestureRepository.gestures.value,
-            customPixelPack = customPixelPackRepository.pack.value
+            customPixelPack = customPixelPackRepository.pack.value,
+            memorySnapshot = memoryManager.uiSnapshot.value
         )
     )
 
     init {
-        // Forward normalized tracking error into Hardware actuator & update live Phase 5.2 center-locked avatar
         viewModelScope.launch {
             combine(
                 visionPipeline.results,
@@ -279,7 +313,6 @@ class DeskBotViewModel(
             }
         }
 
-        // Trigger directional Finger-Gun "Bang!" animation + optional ducked 8-bit zap SFX
         viewModelScope.launch {
             voiceGestureBridge.fingerGunShots.collect { shot ->
                 avatarController.triggerFingerGunShot(shot.hand)
@@ -291,7 +324,6 @@ class DeskBotViewModel(
             }
         }
 
-        // Track battery percentage & Type-C plug-in celebration events
         viewModelScope.launch {
             batteryStatusMonitor.status.collect { batt ->
                 avatarController.updateBatteryStatus(batt.levelPercent, batt.isCharging)
@@ -303,7 +335,6 @@ class DeskBotViewModel(
             }
         }
 
-        // Observe UnknownGestureHeld prompts via the Phase 3 -> Phase 4 Voice bridge
         viewModelScope.launch {
             voiceGestureBridge.unknownGesturePrompts.collect { event ->
                 avatarController.triggerUnknownGesturePrompt()
@@ -318,7 +349,6 @@ class DeskBotViewModel(
             }
         }
 
-        // Auto-clear completed face enrollment banner after brief visual confirmation
         viewModelScope.launch {
             faceRecognitionTracker.enrollmentState.collect { enroll ->
                 enrollmentAckJob?.cancel()
@@ -331,7 +361,6 @@ class DeskBotViewModel(
             }
         }
 
-        // Transparent 2.5s HUD feedback toast for local host-phone control actions -> trigger COOL 3s avatar reaction
         viewModelScope.launch {
             phoneControlGateway.actionToasts.collect { toast ->
                 avatarController.triggerCoolFeedback()
@@ -346,7 +375,6 @@ class DeskBotViewModel(
             }
         }
 
-        // Voice events: custom gesture learned -> COOL (3s), error -> GLITCH_ERROR (2.5s)
         viewModelScope.launch {
             voiceEngine.events.collect { evt ->
                 when (evt) {
@@ -358,7 +386,8 @@ class DeskBotViewModel(
         }
     }
 
-    fun navigateTo(route: DeskBotRoute) {
+    fun navigateTo(route: DeskBotRoute, openFreeMix: Boolean = false) {
+        _studioOpenInFreeMix.value = if (route == DeskBotRoute.STUDIO) openFreeMix else false
         _route.value = route
     }
 
@@ -371,19 +400,35 @@ class DeskBotViewModel(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val overlay = Settings.canDrawOverlays(context)
         val controlPerms = phoneControlGateway.refreshPermissions()
         _permissions.value = PermissionStatus(
             cameraGranted = cam,
             microphoneGranted = mic,
+            notificationsGranted = notif,
+            overlayGranted = overlay,
             accessibilityEnabled = controlPerms.accessibilityEnabled,
             writeSettingsGranted = controlPerms.writeSettingsGranted
         )
+        if (overlay) {
+            _showOverlayPermissionBanner.value = false
+        }
         voiceEngine.verifyAudioHardwareReadiness(mic)
 
         if (mic && pendingVoiceStartAfterMicGrant) {
+            val useFresh = pendingFreshStartAfterMicGrant
             pendingVoiceStartAfterMicGrant = false
+            pendingFreshStartAfterMicGrant = false
             viewModelScope.launch {
-                voiceEngine.startSession()
+                voiceEngine.startSession(freshStart = useFresh)
             }
         }
     }
@@ -431,12 +476,38 @@ class DeskBotViewModel(
         settingsRepository.setPlayRetroReactionSfx(enabled)
     }
 
+    fun setCameraSensorEnabled(enabled: Boolean) {
+        settingsRepository.setCameraSensorEnabled(enabled)
+        visionPipeline.setCameraSensorEnabled(enabled)
+        if (!enabled && settingsRepository.settings.value.displayMode != DisplayMode.AVATAR) {
+            settingsRepository.setDisplayMode(DisplayMode.AVATAR)
+        }
+    }
+
     fun previewExpressionForGuide(spec: AvatarExpressionSpec) {
         avatarController.triggerGuidePreview(spec, durationMs = 3_000L)
     }
 
-    fun togglePreviewVisibility() {
-        cycleDisplayMode()
+    fun testComposedFaceOnHud(spec: ComposedFaceSpec) {
+        avatarController.triggerComposedFace(spec, durationMs = 5_000L, fromExplicitToolCall = true)
+        _route.value = DeskBotRoute.HUD
+    }
+
+    fun toggleMinimize() {
+        val ok = onMinimizeApp()
+        if (!ok) {
+            _showOverlayPermissionBanner.value = true
+        }
+    }
+
+    fun dismissOverlayBanner() {
+        _showOverlayPermissionBanner.value = false
+    }
+
+    fun onActivityReturnedToForeground() {
+        if (isMinimizedFlow.value) {
+            onMaximizeApp()
+        }
     }
 
     fun setShowCameraOverlay(enabled: Boolean) {
@@ -453,10 +524,6 @@ class DeskBotViewModel(
 
     fun resetCustomPixelPack() {
         customPixelPackRepository.resetToDefault()
-    }
-
-    fun setStudioPreviewExpression(expression: AvatarFaceExpression?) {
-        avatarController.setStudioPreviewExpression(expression)
     }
 
     fun setShowMotorTelemetry(enabled: Boolean) {
@@ -481,6 +548,7 @@ class DeskBotViewModel(
         val currentState = voiceEngine.state.value
         if (currentState != VoiceState.OFFLINE && currentState != VoiceState.ERROR) {
             pendingVoiceStartAfterMicGrant = false
+            pendingFreshStartAfterMicGrant = false
             viewModelScope.launch {
                 voiceEngine.stopSession()
             }
@@ -497,13 +565,46 @@ class DeskBotViewModel(
 
         if (!_permissions.value.microphoneGranted) {
             pendingVoiceStartAfterMicGrant = true
+            pendingFreshStartAfterMicGrant = false
             requestMicPermission()
             return
         }
 
         viewModelScope.launch {
-            voiceEngine.startSession()
+            voiceEngine.startSession(freshStart = false)
         }
+    }
+
+    fun startFreshSessionOnly(requestMicPermission: () -> Unit) {
+        _showVoiceMissingKeyBanner.value = false
+        voiceEngine.clearError()
+
+        if (!settingsRepository.settings.value.hasGeminiApiKey) {
+            _showVoiceMissingKeyBanner.value = true
+            return
+        }
+
+        if (!_permissions.value.microphoneGranted) {
+            pendingVoiceStartAfterMicGrant = true
+            pendingFreshStartAfterMicGrant = true
+            requestMicPermission()
+            return
+        }
+
+        viewModelScope.launch {
+            voiceEngine.startSession(freshStart = true)
+            _route.value = DeskBotRoute.HUD
+        }
+    }
+
+    fun compressMemoryNow() {
+        viewModelScope.launch {
+            memoryManager.compressPendingTranscriptsAsync(reason = "manual")
+        }
+    }
+
+    fun deleteMemoryFact(factId: String) {
+        memoryManager.deleteFact(factId)
     }
 
     fun toggleVoiceMute() {
@@ -651,7 +752,12 @@ class DeskBotViewModel(
                 customGestureRepository = container.customGestureRepository,
                 voiceGestureBridge = container.voiceGesturePromptBridge,
                 batteryStatusMonitor = container.batteryStatusMonitor,
-                retroSfxPlayer = container.retroSfxPlayer
+                retroSfxPlayer = container.retroSfxPlayer,
+                memoryManager = container.memoryManager,
+                isMinimizedFlow = container.isMinimized,
+                windowMinimizeRequests = container.windowMinimizeRequests,
+                onMinimizeApp = { container.requestMinimize() },
+                onMaximizeApp = { container.requestMaximize() }
             ) as T
         }
     }

@@ -3,6 +3,7 @@ package com.deskbot.app
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
@@ -61,7 +62,27 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                if (!initialCameraRequested && !uiState.permissions.cameraGranted) {
+                viewModel.windowMinimizeRequests.collect { shouldMinimize ->
+                    if (shouldMinimize) {
+                        moveTaskToBack(true)
+                    } else {
+                        val bringFront = Intent(this@MainActivity, MainActivity::class.java).apply {
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            )
+                        }
+                        startActivity(bringFront)
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                if (!initialCameraRequested &&
+                    uiState.settings.cameraSensorEnabled &&
+                    !uiState.permissions.cameraGranted
+                ) {
                     initialCameraRequested = true
                     requestCameraPermission()
                 }
@@ -84,10 +105,14 @@ class MainActivity : ComponentActivity() {
                         onSwitchCamera = viewModel::toggleCameraLens,
                         onTogglePreview = viewModel::cycleDisplayMode,
                         onStepAvatarFrame = viewModel::stepAvatarAnimationFrame,
-                        onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO) },
+                        onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO, openFreeMix = false) },
+                        onMinimize = viewModel::toggleMinimize,
                         onToggleLiveVoice = { viewModel.onToggleLiveVoice(::requestMicrophonePermission) },
+                        onFreshStartSession = { viewModel.startFreshSessionOnly(::requestMicrophonePermission) },
                         onToggleVoiceMute = viewModel::toggleVoiceMute,
                         onDismissVoiceBanner = viewModel::dismissVoiceBanner,
+                        onOpenOverlaySettings = ::openOverlaySettingsScreen,
+                        onDismissOverlayBanner = viewModel::dismissOverlayBanner,
                         onOpenSettings = { viewModel.navigateTo(DeskBotRoute.SETTINGS) },
                         onStartFaceEnrollment = viewModel::startFaceEnrollment,
                         onCancelFaceEnrollment = viewModel::cancelFaceEnrollment,
@@ -106,8 +131,10 @@ class MainActivity : ComponentActivity() {
                         onToggleFollowFaceOnScreen = viewModel::setFollowFaceOnScreen,
                         onToggleAllowAiEmotionControl = viewModel::setAllowAiEmotionControl,
                         onTogglePlayRetroSfx = viewModel::setPlayRetroReactionSfx,
-                        onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO) },
+                        onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO, openFreeMix = false) },
+                        onOpenFreeMixStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO, openFreeMix = true) },
                         onOpenFacesGuide = { viewModel.navigateTo(DeskBotRoute.FACES_GUIDE) },
+                        onToggleCameraSensor = viewModel::setCameraSensorEnabled,
                         onToggleCameraOverlay = viewModel::setShowCameraOverlay,
                         onToggleMotorTelemetry = viewModel::setShowMotorTelemetry,
                         onToggleFaceContours = viewModel::setShowFaceContours,
@@ -123,7 +150,11 @@ class MainActivity : ComponentActivity() {
                         onToggleReactAbsenceAppearance = viewModel::setReactToAbsenceAndSuddenAppearance,
                         onToggleEmpatheticCheckIns = viewModel::setEmpatheticEmotionCheckIns,
                         onToggleLocalPhoneControl = viewModel::setEnableLocalPhoneControl,
+                        onCompressMemoryNow = viewModel::compressMemoryNow,
+                        onStartFreshSession = { viewModel.startFreshSessionOnly(::requestMicrophonePermission) },
+                        onDeleteMemoryFact = viewModel::deleteMemoryFact,
                         onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                        onOpenOverlaySettings = ::openOverlaySettingsScreen,
                         onOpenWriteSettingsPermission = ::openWriteSettingsScreen,
                         onStartFaceEnrollment = viewModel::startFaceEnrollment,
                         onDeleteFaceProfile = viewModel::deleteFaceProfile,
@@ -144,9 +175,11 @@ class MainActivity : ComponentActivity() {
                         palette = uiState.settings.avatarPalette,
                         retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
                         blinkProgress = uiState.avatarState.blinkProgress,
+                        initialFreeMixTab = uiState.studioOpenInFreeMix,
                         onFrameTick = viewModel::stepAvatarAnimationFrame,
                         onSavePack = viewModel::saveCustomPixelPack,
                         onResetPack = viewModel::resetCustomPixelPack,
+                        onTestComposedFace = viewModel::testComposedFaceOnHud,
                         onOpenFacesGuide = { viewModel.navigateTo(DeskBotRoute.FACES_GUIDE) },
                         onBack = { viewModel.navigateTo(DeskBotRoute.SETTINGS) }
                     )
@@ -159,6 +192,7 @@ class MainActivity : ComponentActivity() {
                         customPack = uiState.customPixelPack,
                         onFrameTick = viewModel::stepAvatarAnimationFrame,
                         onPreviewExpression = viewModel::previewExpressionForGuide,
+                        onOpenFreeMixStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO, openFreeMix = true) },
                         onBack = { viewModel.navigateTo(DeskBotRoute.SETTINGS) }
                     )
                 }
@@ -168,6 +202,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.onActivityReturnedToForeground()
         viewModel.refreshPermissions(this)
     }
 
@@ -191,7 +226,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestMicrophonePermission() {
-        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        }
+        permissionLauncher.launch(perms)
     }
 
     private fun openAppSystemSettings() {
@@ -207,6 +247,23 @@ class MainActivity : ComponentActivity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
+    }
+
+    private fun openOverlaySettingsScreen() {
+        val pkgIntent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(pkgIntent) }
+            .recoverCatching {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            .onFailure { openAppSystemSettings() }
     }
 
     private fun openWriteSettingsScreen() {

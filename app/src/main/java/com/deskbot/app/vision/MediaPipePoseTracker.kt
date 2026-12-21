@@ -207,7 +207,7 @@ class MediaPipePoseTracker(
     }
 
     companion object {
-        private const val TAG = "DeskBotVision"
+        private const val TAG = "SparkVision"
         const val MODEL_ASSET_PATH = "pose_landmarker_lite.task"
         const val CONFIDENCE_THRESHOLD = 0.35f
     }
