@@ -168,10 +168,12 @@ class MediaPipePoseTracker(
                     rotationDegrees = rotationDegrees,
                     mirrorHorizontally = mirrorHorizontally
                 )
+                val vis = lm.visibility().orElse(0f)
                 PoseLandmarkInput(
                     x = upright.x,
                     y = upright.y,
-                    visibility = lm.visibility().orElse(1f)
+                    visibility = vis,
+                    presence = lm.presence().orElse(vis)
                 )
             }
             CoordinateMapper.computePoseTarget(mapped, id = i)?.let(targets::add)

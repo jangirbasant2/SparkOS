@@ -47,7 +47,8 @@ data class PixelCropRect(
 data class PoseLandmarkInput(
     val x: Float,
     val y: Float,
-    val visibility: Float
+    val visibility: Float,
+    val presence: Float = 1f
 )
 
 /**
@@ -233,8 +234,10 @@ object CoordinateMapper {
     private const val POSE_LEFT_THUMB = 21
     private const val POSE_RIGHT_THUMB = 22
 
-    private const val MIN_POSE_VISIBILITY = 0.35f
-    private const val MIN_ARM_VISIBILITY = 0.30f
+    private const val MIN_POSE_VISIBILITY = 0.65f
+    private const val MIN_POSE_PRESENCE = 0.65f
+    private const val MIN_ARM_VISIBILITY = 0.70f
+    private const val MIN_ARM_PRESENCE = 0.70f
 
     /**
      * Converts normalized coordinates returned by MediaPipe from an unrotated raw input buffer
@@ -320,8 +323,12 @@ object CoordinateMapper {
     ): FaceDetectionData? {
         if (landmarks.isEmpty()) return null
 
-        val leftShoulder = landmarks.getOrNull(POSE_LEFT_SHOULDER)?.takeIf { it.visibility >= MIN_POSE_VISIBILITY }
-        val rightShoulder = landmarks.getOrNull(POSE_RIGHT_SHOULDER)?.takeIf { it.visibility >= MIN_POSE_VISIBILITY }
+        val leftShoulder = landmarks.getOrNull(POSE_LEFT_SHOULDER)?.takeIf {
+            isHighConfidenceInBounds(it, MIN_POSE_VISIBILITY, MIN_POSE_PRESENCE, 0.02f, 0.98f)
+        }
+        val rightShoulder = landmarks.getOrNull(POSE_RIGHT_SHOULDER)?.takeIf {
+            isHighConfidenceInBounds(it, MIN_POSE_VISIBILITY, MIN_POSE_PRESENCE, 0.02f, 0.98f)
+        }
         val shoulderSpan = if (leftShoulder != null && rightShoulder != null) {
             hypot(leftShoulder.x - rightShoulder.x, leftShoulder.y - rightShoulder.y)
         } else {
@@ -331,7 +338,7 @@ object CoordinateMapper {
         val visibleHead = buildList {
             for (idx in POSE_HEAD_INDICES) {
                 val lm = landmarks.getOrNull(idx)
-                if (lm != null && lm.visibility >= MIN_POSE_VISIBILITY) {
+                if (lm != null && isHighConfidenceInBounds(lm, MIN_POSE_VISIBILITY, MIN_POSE_PRESENCE, 0.02f, 0.98f)) {
                     add(lm)
                 }
             }
@@ -441,27 +448,33 @@ object CoordinateMapper {
 
         fun buildArm(
             rawSide: String,
+            shoulderIdx: Int,
             elbowIdx: Int,
             wristIdx: Int,
             tipIndices: IntArray
         ) {
+            val shoulderLm = landmarks[shoulderIdx]
+            val elbowLm = landmarks[elbowIdx]
             val wristLm = landmarks[wristIdx]
-            if (wristLm.visibility < MIN_ARM_VISIBILITY) return
-            if (wristLm.x !in -0.05f..1.05f || wristLm.y !in -0.05f..1.05f) return
+
+            // Strictly require shoulder, elbow, and wrist ALL visible, present (>=0.70), and inside frame
+            if (!isHighConfidenceInBounds(shoulderLm, MIN_ARM_VISIBILITY, MIN_ARM_PRESENCE, 0.03f, 0.97f)) return
+            if (!isHighConfidenceInBounds(elbowLm, MIN_ARM_VISIBILITY, MIN_ARM_PRESENCE, 0.03f, 0.97f)) return
+            if (!isHighConfidenceInBounds(wristLm, MIN_ARM_VISIBILITY, MIN_ARM_PRESENCE, 0.03f, 0.97f)) return
 
             val wristPt = HandLandmarkPoint(
                 x = wristLm.x.coerceIn(0f, 1f),
                 y = wristLm.y.coerceIn(0f, 1f)
             )
-            val elbowLm = landmarks[elbowIdx].takeIf { it.visibility >= MIN_ARM_VISIBILITY }
-            val elbowPt = elbowLm?.let {
-                HandLandmarkPoint(x = it.x.coerceIn(0f, 1f), y = it.y.coerceIn(0f, 1f))
-            }
+            val elbowPt = HandLandmarkPoint(
+                x = elbowLm.x.coerceIn(0f, 1f),
+                y = elbowLm.y.coerceIn(0f, 1f)
+            )
 
             val visibleTips = buildList {
                 for (idx in tipIndices) {
                     val lm = landmarks[idx]
-                    if (lm.visibility >= MIN_ARM_VISIBILITY) {
+                    if (isHighConfidenceInBounds(lm, MIN_ARM_VISIBILITY, MIN_ARM_PRESENCE, 0.02f, 0.98f)) {
                         add(lm)
                     }
                 }
@@ -470,15 +483,13 @@ object CoordinateMapper {
                 val avgX = visibleTips.sumOf { it.x.toDouble() }.toFloat() / visibleTips.size
                 val avgY = visibleTips.sumOf { it.y.toDouble() }.toFloat() / visibleTips.size
                 HandLandmarkPoint(x = avgX.coerceIn(0f, 1f), y = avgY.coerceIn(0f, 1f))
-            } else if (elbowPt != null) {
+            } else {
                 val dx = wristPt.x - elbowPt.x
                 val dy = wristPt.y - elbowPt.y
                 HandLandmarkPoint(
                     x = (wristPt.x + dx * 0.25f).coerceIn(0f, 1f),
                     y = (wristPt.y + dy * 0.25f).coerceIn(0f, 1f)
                 )
-            } else {
-                wristPt
             }
 
             val handedness = HandFingerAnalyzer.resolveHandedness(
@@ -490,7 +501,7 @@ object CoordinateMapper {
                 HandDetectionData(
                     handIndex = result.size,
                     handedness = handedness,
-                    confidence = wristLm.visibility,
+                    confidence = minOf(shoulderLm.visibility, elbowLm.visibility, wristLm.visibility),
                     landmarks = emptyList(),
                     boneConnections = emptyList(),
                     fingers = FingerStates(),
@@ -503,9 +514,127 @@ object CoordinateMapper {
             )
         }
 
-        buildArm("Left", POSE_LEFT_ELBOW, POSE_LEFT_WRIST, intArrayOf(POSE_LEFT_PINKY, POSE_LEFT_INDEX, POSE_LEFT_THUMB))
-        buildArm("Right", POSE_RIGHT_ELBOW, POSE_RIGHT_WRIST, intArrayOf(POSE_RIGHT_PINKY, POSE_RIGHT_INDEX, POSE_RIGHT_THUMB))
+        buildArm("Left", POSE_LEFT_SHOULDER, POSE_LEFT_ELBOW, POSE_LEFT_WRIST, intArrayOf(POSE_LEFT_PINKY, POSE_LEFT_INDEX, POSE_LEFT_THUMB))
+        buildArm("Right", POSE_RIGHT_SHOULDER, POSE_RIGHT_ELBOW, POSE_RIGHT_WRIST, intArrayOf(POSE_RIGHT_PINKY, POSE_RIGHT_INDEX, POSE_RIGHT_THUMB))
         return result
+    }
+
+    /**
+     * Rejects false-positive Pose wrist/forearm fallbacks whose wrist, palm, or forearm segment
+     * intersects the expanded face bounding box when 0 real skeleton hands exist.
+     */
+    fun filterPoseArmFallbacksOutsideFace(
+        armFallbacks: List<HandDetectionData>,
+        faceBox: NormalizedRect?,
+        skeletonHandsCount: Int
+    ): List<HandDetectionData> {
+        if (armFallbacks.isEmpty() || faceBox == null || skeletonHandsCount > 0) {
+            return armFallbacks
+        }
+        val expanded = expandRect(faceBox, 0.10f)
+        return armFallbacks.filter { arm ->
+            val wrist = arm.wristPoint ?: return@filter false
+            val palm = arm.palmPointerPoint ?: wrist
+            val elbow = arm.elbowPoint ?: wrist
+            val pointInside = pointInRect(wrist.x, wrist.y, expanded) || pointInRect(palm.x, palm.y, expanded)
+            val segmentCrosses = segmentIntersectsRect(elbow.x, elbow.y, wrist.x, wrist.y, expanded) ||
+                segmentIntersectsRect(wrist.x, wrist.y, palm.x, palm.y, expanded)
+            !pointInside && !segmentCrosses
+        }
+    }
+
+    /**
+     * Rejects false-positive face-skin hand detections inside [faceBox]:
+     * 1) Any detection with confidence < 0.55 whose centroid or wrist sits inside [faceBox].
+     * 2) Any miniature multi-landmark skeleton (even if MediaPipe handedness score is high) whose
+     *    wrist & >= 65% of landmarks lie inside [faceBox] with bounding area <= 80% of [faceBox],
+     *    preventing false skeletons hallucinated across nose/lips/cheeks.
+     */
+    fun filterFalseFaceSkinHands(
+        hands: List<HandDetectionData>,
+        faceBox: NormalizedRect?
+    ): List<HandDetectionData> {
+        if (hands.isEmpty() || faceBox == null) return hands
+        val faceArea = faceBox.areaRatio.coerceAtLeast(1e-4f)
+        return hands.filter { hand ->
+            if (hand.trackingSource != TrackingSource.HAND_SKELETON) return@filter true
+            val lms = hand.landmarks
+            if (lms.isEmpty()) return@filter true
+            val centroidX = lms.sumOf { it.x.toDouble() }.toFloat() / lms.size
+            val centroidY = lms.sumOf { it.y.toDouble() }.toFloat() / lms.size
+            val wrist = lms.first()
+            val wristInFace = pointInRect(wrist.x, wrist.y, faceBox)
+            val centroidInFace = pointInRect(centroidX, centroidY, faceBox)
+            if (hand.confidence < 0.55f && (centroidInFace || wristInFace)) {
+                return@filter false
+            }
+            if (lms.size >= 5 && wristInFace && centroidInFace) {
+                var minX = 1f
+                var minY = 1f
+                var maxX = 0f
+                var maxY = 0f
+                var insideCount = 0
+                for (lm in lms) {
+                    if (lm.x < minX) minX = lm.x
+                    if (lm.y < minY) minY = lm.y
+                    if (lm.x > maxX) maxX = lm.x
+                    if (lm.y > maxY) maxY = lm.y
+                    if (pointInRect(lm.x, lm.y, faceBox)) insideCount++
+                }
+                val insideFraction = insideCount.toFloat() / lms.size.toFloat()
+                val handArea = ((maxX - minX).coerceAtLeast(0f)) * ((maxY - minY).coerceAtLeast(0f))
+                if (insideFraction >= 0.65f && handArea <= faceArea * 0.80f) {
+                    return@filter false
+                }
+            }
+            true
+        }
+    }
+
+    private fun isHighConfidenceInBounds(
+        lm: PoseLandmarkInput,
+        minVis: Float,
+        minPres: Float,
+        minBound: Float,
+        maxBound: Float
+    ): Boolean {
+        return lm.visibility >= minVis &&
+            lm.presence >= minPres &&
+            lm.x in minBound..maxBound &&
+            lm.y in minBound..maxBound
+    }
+
+    private fun expandRect(rect: NormalizedRect, ratio: Float): NormalizedRect {
+        val px = rect.width * ratio
+        val py = rect.height * ratio
+        return NormalizedRect(
+            left = (rect.left - px).coerceIn(0f, 1f),
+            top = (rect.top - py).coerceIn(0f, 1f),
+            right = (rect.right + px).coerceIn(0f, 1f),
+            bottom = (rect.bottom + py).coerceIn(0f, 1f)
+        )
+    }
+
+    private fun pointInRect(x: Float, y: Float, rect: NormalizedRect): Boolean {
+        return x in rect.left..rect.right && y in rect.top..rect.bottom
+    }
+
+    private fun segmentIntersectsRect(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        rect: NormalizedRect
+    ): Boolean {
+        // Sample along the forearm segment plus endpoints (exact, fast for 2 arms)
+        val steps = 8
+        for (i in 0..steps) {
+            val t = i / steps.toFloat()
+            val sx = x1 + (x2 - x1) * t
+            val sy = y1 + (y2 - y1) * t
+            if (pointInRect(sx, sy, rect)) return true
+        }
+        return false
     }
 
     /**

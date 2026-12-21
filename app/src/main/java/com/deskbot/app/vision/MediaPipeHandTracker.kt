@@ -50,7 +50,7 @@ class MediaPipeHandTracker(
             if (gpuAttempt != null) {
                 landmarker = gpuAttempt
                 activeDelegateLabel = "GPU"
-                Log.i(TAG, "MediaPipe HandLandmarker initialized (delegate=GPU, numHands=$maxHands, conf=0.25/0.25/0.20)")
+                Log.i(TAG, "MediaPipe HandLandmarker initialized (delegate=GPU, numHands=$maxHands, conf=0.38/0.38/0.25)")
                 return true
             }
 
@@ -58,7 +58,7 @@ class MediaPipeHandTracker(
             if (cpuAttempt != null) {
                 landmarker = cpuAttempt
                 activeDelegateLabel = "CPU"
-                Log.i(TAG, "MediaPipe HandLandmarker initialized (delegate=CPU, numHands=$maxHands, conf=0.25/0.25/0.20)")
+                Log.i(TAG, "MediaPipe HandLandmarker initialized (delegate=CPU, numHands=$maxHands, conf=0.38/0.38/0.25)")
                 return true
             }
 
@@ -263,9 +263,9 @@ class MediaPipeHandTracker(
     companion object {
         private const val TAG = "DeskBotVision"
         const val MODEL_ASSET_PATH = "hand_landmarker.task"
-        const val MIN_DETECTION_CONFIDENCE = 0.25f
-        const val MIN_PRESENCE_CONFIDENCE = 0.25f
-        const val MIN_TRACKING_CONFIDENCE = 0.20f
+        const val MIN_DETECTION_CONFIDENCE = 0.38f
+        const val MIN_PRESENCE_CONFIDENCE = 0.38f
+        const val MIN_TRACKING_CONFIDENCE = 0.25f
 
         private val HAND_CONNECTIONS_LIST: List<Pair<Int, Int>> by lazy {
             HandLandmarker.HAND_CONNECTIONS.map { it.start() to it.end() }

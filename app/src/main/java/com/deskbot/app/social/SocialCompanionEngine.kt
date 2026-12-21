@@ -8,16 +8,18 @@ import com.deskbot.app.vision.behavior.EmotionKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import kotlin.math.hypot
 import kotlin.random.Random
 
 /**
- * Pure Kotlin human-like Social Companion & Proactive Etiquette Engine (Phase 4.5).
- *
- * Manages:
- * 1. Presence & absence state machine (`PRESENT -> BRIEF_ABSENCE (0..4.5s) -> ABSENT_CALLED -> AWAY_QUIET -> RETURN_EVENT / SUDDEN_APPEARANCE`).
- * 2. Empathetic emotion-response triggers for sustained `HAPPY`, `ANGRY`, and `SAD` states (with 3-minute per-emotion cooldowns).
- * 3. Unprompted friend check-ins with exponential ignore back-off (doubles interval after 15s unacknowledged) and strict anti-interrupt / cooldown guardrails.
+ * Human-like Social Companion & Proactive Etiquette Engine (Phase 4.5):
+ * - Tolerates brief <1.5s presence dropouts so a single blurry frame never resets presence arming.
+ * - Arms leave-frame detection after 5.0s continuous presence.
+ * - Fires ONE casual `USER_LEFT_FRAME` after 3.5s continuous absence (never blocked by residual speech flags),
+ *   then settles cleanly into `AWAY_QUIET`.
+ * - Fires `USER_RETURNED` or `SUDDEN_APPEARANCE` promptly (<0.5s) upon return, with 12s cooldown.
+ * - Enforces empathetic emotion reactions (3m per-emotion, 75s global cooldowns) & 15s ignore back-off.
  */
 class SocialCompanionEngine(
     private val random: Random = Random.Default
@@ -54,9 +56,12 @@ class SocialCompanionEngine(
     private var settleAwayQuietNext = false
 
     private var presentStartedMs = 0L
+    private var accumulatedPresentMs = 0L
     private var absentStartedMs = 0L
+    private var returnDisplayUntilMs = 0L
     private var hasEverBeenPresent = false
-    private var wasPresentLongEnough = false
+    private var wasPresentArmed = false
+    private var wasArmedBeforeLeave = false
 
     private var lastFaceScale = 0f
     private var lastTargetCenter: NormalizedPoint? = null
@@ -73,18 +78,27 @@ class SocialCompanionEngine(
     private var ignoredCount = 0
     private var lastEventType: String? = null
 
+    // Log throttling so state transitions & countdowns stay clean in DeskBotSocial logcat
+    private var loggedArmedForCurrentStay = false
+    private var lastAbsentLogStep = -1L
+    private var lastBlockLogKey: String? = null
+    private var lastBlockLogMs = 0L
+
     fun reset(nowMs: Long = 0L) {
         synchronized(lock) {
             presenceState = PresenceState.AWAY_QUIET
             settleAwayQuietNext = false
             presentStartedMs = 0L
+            accumulatedPresentMs = 0L
             absentStartedMs = 0L
+            returnDisplayUntilMs = 0L
             hasEverBeenPresent = false
-            wasPresentLongEnough = false
+            wasPresentArmed = false
+            wasArmedBeforeLeave = false
             lastFaceScale = 0f
             lastTargetCenter = null
             lastTrackSampleMs = 0L
-            lastGlobalProactiveMs = nowMs - 75_000L
+            lastGlobalProactiveMs = nowMs - GLOBAL_COOLDOWN_MS
             lastPresenceEventMs = nowMs - PRESENCE_COOLDOWN_MS
             lastConversationActivityMs = nowMs
             lastEmotionAddressedMs.clear()
@@ -93,6 +107,10 @@ class SocialCompanionEngine(
             lastProactiveInitiatedMs = 0L
             ignoredCount = 0
             lastEventType = null
+            loggedArmedForCurrentStay = false
+            lastAbsentLogStep = -1L
+            lastBlockLogKey = null
+            lastBlockLogMs = 0L
             _state.value = SocialStateSnapshot()
         }
     }
@@ -131,69 +149,91 @@ class SocialCompanionEngine(
                 logInfo("Proactive check-in ignored (${IGNORE_WINDOW_MS}ms); ignore backoff count=$ignoredCount")
             }
 
-            val canInterruptSafely = input.isVoiceSessionListening &&
+            val canVoiceReplyBase = input.isVoiceSessionListening &&
                 !input.isAssistantSpeaking &&
-                !userTalking &&
                 !input.isToolOrGestureFlowBusy
+            val canInterruptPresentUser = canVoiceReplyBase && !userTalking
 
             var emittedTrigger: SocialTrigger? = null
-            val tod = timeOfDayLabel(input.localHourOfDay)
             val userLabel = input.recognizedUserName.ifBlank { "friend" }
 
             if (input.hasActiveTarget) {
                 settleAwayQuietNext = false
+                lastAbsentLogStep = -1L
 
                 val entryVelocity = computeEntryVelocity(input.targetCenter, nowMs)
                 val scaleJump = input.faceScale - lastFaceScale
 
                 if (!hasEverBeenPresent) {
-                    // Initial acquisition on launch: silently enter PRESENT without annoying startup chatter
                     hasEverBeenPresent = true
                     presenceState = PresenceState.PRESENT
                     presentStartedMs = nowMs
+                    accumulatedPresentMs = 0L
+                    loggedArmedForCurrentStay = false
                     lastConversationActivityMs = nowMs
+                    logInfo("PRESENCE: PRESENT 0.0s (initial target acquired)")
                 } else if (presenceState == PresenceState.ABSENT_CALLED || presenceState == PresenceState.AWAY_QUIET) {
                     val absenceDurationMs = (nowMs - absentStartedMs).coerceAtLeast(0L)
-                    presenceState = PresenceState.RETURN_EVENT
+                    val shouldAnnounceReturn = wasArmedBeforeLeave || absenceDurationMs >= 15_000L
+                    wasArmedBeforeLeave = false
                     presentStartedMs = nowMs
+                    accumulatedPresentMs = 0L
+                    loggedArmedForCurrentStay = false
                     lastConversationActivityMs = nowMs
 
-                    val isSuddenPopIn = absenceDurationMs in 1_000L..SUDDEN_ABSENCE_MAX_MS &&
-                        (input.faceScale >= SUDDEN_FACE_SCALE_THRESHOLD ||
-                            scaleJump >= SUDDEN_SCALE_JUMP_THRESHOLD ||
-                            entryVelocity >= SUDDEN_ENTRY_VELOCITY_THRESHOLD)
+                    if (!shouldAnnounceReturn) {
+                        presenceState = PresenceState.PRESENT
+                        logInfo("PRESENCE: PRESENT 0.0s (re-acquired after brief unarmed absence)")
+                    } else {
+                        presenceState = PresenceState.RETURN_EVENT
+                        returnDisplayUntilMs = nowMs + RETURN_HUD_BADGE_MS
 
-                    if (input.reactToAbsenceAndSuddenAppearance &&
-                        canInterruptSafely &&
-                        (nowMs - lastPresenceEventMs) >= PRESENCE_COOLDOWN_MS
-                    ) {
-                        lastPresenceEventMs = nowMs
-                        val absenceSec = (absenceDurationMs / 1000L).coerceAtLeast(1L)
-                        emittedTrigger = if (isSuddenPopIn) {
-                            val mood = pickWeightedSuddenMood()
-                            lastEventType = "SUDDEN_APPEARANCE"
-                            SocialTrigger(
-                                eventType = "SUDDEN_APPEARANCE",
-                                mood = mood,
-                                prompt = "[SOCIAL_EVENT: SUDDEN_APPEARANCE mood=${mood.name} absenceSec=$absenceSec timeOfDay=$tod user=$userLabel] " +
-                                    "The user suddenly popped back into frame after ${absenceSec}s away! React spontaneously in 1 short line with a ${mood.name.lowercase().replace('_', ' ')} mood."
-                            )
-                        } else {
-                            lastEventType = "USER_RETURNED"
-                            val styleHint = when {
-                                absenceDurationMs < 60_000L -> "short casual welcome back"
-                                absenceDurationMs >= 900_000L -> "warm happy welcome back after a long break"
-                                else -> "friendly welcome back"
+                        val isSuddenPopIn = absenceDurationMs in 1_000L..SUDDEN_ABSENCE_MAX_MS &&
+                            (input.faceScale >= SUDDEN_FACE_SCALE_THRESHOLD ||
+                                scaleJump >= SUDDEN_SCALE_JUMP_THRESHOLD ||
+                                entryVelocity >= SUDDEN_ENTRY_VELOCITY_THRESHOLD)
+
+                        val blockReason = presenceBlockReason(
+                            reactEnabled = input.reactToAbsenceAndSuddenAppearance,
+                            isVoiceListening = input.isVoiceSessionListening,
+                            isAssistantSpeaking = input.isAssistantSpeaking,
+                            isToolBusy = input.isToolOrGestureFlowBusy,
+                            sinceLastPresenceMs = nowMs - lastPresenceEventMs
+                        )
+                        if (blockReason == null) {
+                            lastPresenceEventMs = nowMs
+                            val absenceSec = (absenceDurationMs / 1000L).coerceAtLeast(1L)
+                            val tod = timeOfDayLabel(input.localHourOfDay)
+                            emittedTrigger = if (isSuddenPopIn) {
+                                val mood = pickWeightedSuddenMood()
+                                lastEventType = "SUDDEN_APPEARANCE"
+                                SocialTrigger(
+                                    eventType = "SUDDEN_APPEARANCE",
+                                    mood = mood,
+                                    prompt = "[SYSTEM EVENT] The user just re-entered camera view (sudden=true, away=${absenceSec}s, timeOfDay=$tod, mood=${mood.name}). " +
+                                        "Speak aloud right now in one short, natural friend-like reaction."
+                                )
+                            } else {
+                                lastEventType = "USER_RETURNED"
+                                SocialTrigger(
+                                    eventType = "USER_RETURNED",
+                                    prompt = "[SYSTEM EVENT] The user just re-entered camera view (sudden=false, away=${absenceSec}s, timeOfDay=$tod, mood=WARM). " +
+                                        "Speak aloud right now in one short, natural friend-like reaction."
+                                )
                             }
-                            SocialTrigger(
-                                eventType = "USER_RETURNED",
-                                prompt = "[SOCIAL_EVENT: USER_RETURNED absenceSec=$absenceSec timeOfDay=$tod user=$userLabel] " +
-                                    "Give a $styleHint in 1 short conversational sentence fitting the $tod time of day."
-                            )
+                            logInfo("PRESENCE: RETURNED (away=${absenceSec}s sudden=$isSuddenPopIn mood=${emittedTrigger.mood}) -> FIRING ${emittedTrigger.eventType}")
+                        } else {
+                            logBlocked("USER_RETURNED", blockReason, nowMs)
                         }
-                        logInfo("Emitted ${emittedTrigger.eventType} (absence=${absenceSec}s mood=${emittedTrigger.mood})")
                     }
-                } else if (presenceState == PresenceState.BRIEF_ABSENCE || presenceState == PresenceState.RETURN_EVENT) {
+                } else if (presenceState == PresenceState.BRIEF_ABSENCE) {
+                    val dropoutMs = (nowMs - absentStartedMs).coerceAtLeast(0L)
+                    if (dropoutMs < BRIEF_DROPOUT_PRESERVE_MS) {
+                        logInfo("PRESENCE: brief dropout ${dropoutMs}ms preserved (${accumulatedPresentMs}ms)")
+                    }
+                    presentStartedMs = nowMs
+                    presenceState = PresenceState.PRESENT
+                } else if (presenceState == PresenceState.RETURN_EVENT) {
                     presenceState = PresenceState.PRESENT
                 }
 
@@ -201,38 +241,56 @@ class SocialCompanionEngine(
                 lastTargetCenter = input.targetCenter
                 lastTrackSampleMs = nowMs
 
-                val presentDurationMs = (nowMs - presentStartedMs).coerceAtLeast(0L)
+                val presentDurationMs = (accumulatedPresentMs + (nowMs - presentStartedMs)).coerceAtLeast(0L)
+                if (!loggedArmedForCurrentStay && presentDurationMs >= MIN_PRESENT_FOR_ABSENCE_MS) {
+                    loggedArmedForCurrentStay = true
+                    logInfo(String.format(Locale.US, "PRESENCE: PRESENT %.1fs (ARMED)", presentDurationMs / 1000f))
+                }
 
-                // Check empathetic sustained emotion triggers (only if no presence event emitted this tick)
+                // Empathetic sustained emotion triggers (1.8s+ sustained filter handled in classifier)
                 val emotion = input.sustainedEmotion
                 val isAffectiveEmotion = emotion == EmotionKind.ANGRY || emotion == EmotionKind.SAD || emotion == EmotionKind.HAPPY
                 if (emittedTrigger == null &&
                     isAffectiveEmotion &&
                     input.empatheticEmotionCheckIns &&
-                    input.proactivityMode != SocialProactivityMode.OFF &&
-                    canInterruptSafely &&
-                    (nowMs - lastGlobalProactiveMs) >= input.proactivityMode.globalCooldownMs
+                    input.proactivityMode != SocialProactivityMode.OFF
                 ) {
                     val lastThisEmotionMs = lastEmotionAddressedMs[emotion] ?: (nowMs - SAME_EMOTION_COOLDOWN_MS - 1L)
                     val emotionChanged = emotion != prevSustainedEmotion
                     if ((emotionChanged || (nowMs - lastThisEmotionMs) >= SAME_EMOTION_COOLDOWN_MS) &&
                         (nowMs - lastThisEmotionMs) >= SAME_EMOTION_COOLDOWN_MS
                     ) {
-                        lastEmotionAddressedMs[emotion] = nowMs
-                        lastGlobalProactiveMs = nowMs
-                        lastConversationActivityMs = nowMs
-                        emittedTrigger = buildEmotionTrigger(emotion, userLabel)
-                        lastEventType = emittedTrigger.eventType
-                        logInfo("Emitted ${emittedTrigger.eventType}")
+                        val globalElapsed = nowMs - lastGlobalProactiveMs
+                        when {
+                            !canInterruptPresentUser -> {
+                                val reason = when {
+                                    !input.isVoiceSessionListening -> "voice_offline"
+                                    input.isAssistantSpeaking -> "assistant_speaking"
+                                    userTalking -> "user_speaking"
+                                    else -> "tool_busy"
+                                }
+                                logBlocked("EMOTION_$emotion", reason, nowMs)
+                            }
+                            globalElapsed < input.proactivityMode.globalCooldownMs -> {
+                                logBlocked("EMOTION_$emotion", "global_cooldown_${globalElapsed}ms", nowMs)
+                            }
+                            else -> {
+                                lastEmotionAddressedMs[emotion] = nowMs
+                                lastGlobalProactiveMs = nowMs
+                                lastConversationActivityMs = nowMs
+                                emittedTrigger = buildEmotionTrigger(emotion, userLabel)
+                                lastEventType = emittedTrigger.eventType
+                                logInfo("EMOTION: ${emittedTrigger.eventType} -> FIRING")
+                            }
+                        }
                     }
                 }
                 prevSustainedEmotion = emotion
 
-                // Check unprompted friend check-in
+                // Unprompted friend check-in
                 if (emittedTrigger == null &&
                     presenceState == PresenceState.PRESENT &&
                     input.proactivityMode != SocialProactivityMode.OFF &&
-                    canInterruptSafely &&
                     !awaitingProactiveReply &&
                     presentDurationMs >= MIN_PRESENT_FOR_CHECKIN_MS &&
                     emotion != EmotionKind.FOCUSED &&
@@ -241,49 +299,83 @@ class SocialCompanionEngine(
                     val effectiveInterval = input.proactivityMode.baseCheckInIntervalMs * (1L shl ignoredCount)
                     val quietForMs = nowMs - lastConversationActivityMs
                     val globalElapsed = nowMs - lastGlobalProactiveMs
-                    if (quietForMs >= effectiveInterval && globalElapsed >= input.proactivityMode.globalCooldownMs) {
-                        awaitingProactiveReply = true
-                        lastProactiveInitiatedMs = nowMs
-                        lastGlobalProactiveMs = nowMs
-                        lastConversationActivityMs = nowMs
-                        lastEventType = "PROACTIVE_CHECKIN"
-                        emittedTrigger = SocialTrigger(
-                            eventType = "PROACTIVE_CHECKIN",
-                            prompt = "[SOCIAL_EVENT: PROACTIVE_CHECKIN user=$userLabel timeOfDay=$tod quietSec=${quietForMs / 1000L}] " +
-                                "Things have been quiet for a while and the user looks idle/relaxed. Offer one short, warm, friend-like remark with an easy out (like checking in or seeing if they are deep in something)."
-                        )
-                        logInfo("Emitted PROACTIVE_CHECKIN (quiet=${quietForMs / 1000}s backoff=x${1 shl ignoredCount})")
+                    if (quietForMs >= effectiveInterval) {
+                        if (!canInterruptPresentUser) {
+                            val reason = when {
+                                !input.isVoiceSessionListening -> "voice_offline"
+                                input.isAssistantSpeaking -> "assistant_speaking"
+                                userTalking -> "user_speaking"
+                                else -> "tool_busy"
+                            }
+                            logBlocked("PROACTIVE_CHECKIN", reason, nowMs)
+                        } else if (globalElapsed < input.proactivityMode.globalCooldownMs) {
+                            logBlocked("PROACTIVE_CHECKIN", "global_cooldown", nowMs)
+                        } else {
+                            awaitingProactiveReply = true
+                            lastProactiveInitiatedMs = nowMs
+                            lastGlobalProactiveMs = nowMs
+                            lastConversationActivityMs = nowMs
+                            lastEventType = "PROACTIVE_CHECKIN"
+                            val tod = timeOfDayLabel(input.localHourOfDay)
+                            emittedTrigger = SocialTrigger(
+                                eventType = "PROACTIVE_CHECKIN",
+                                prompt = "[SYSTEM EVENT] The user ($userLabel) has been quietly sitting in front of you at $tod. " +
+                                    "Say one brief, warm, casual friend-like check-in sentence giving them an easy out."
+                            )
+                            logInfo("PROACTIVE_CHECKIN fired (quiet=${quietForMs / 1000}s backoff=x${1 shl ignoredCount})")
+                        }
                     }
                 }
             } else {
                 // No target visible
                 if (presenceState == PresenceState.PRESENT || presenceState == PresenceState.RETURN_EVENT) {
-                    wasPresentLongEnough = (nowMs - presentStartedMs) >= MIN_PRESENT_FOR_ABSENCE_MS
+                    val totalPresent = accumulatedPresentMs + (nowMs - presentStartedMs).coerceAtLeast(0L)
+                    accumulatedPresentMs = totalPresent
+                    presentStartedMs = nowMs
+                    wasPresentArmed = totalPresent >= MIN_PRESENT_FOR_ABSENCE_MS
                     presenceState = PresenceState.BRIEF_ABSENCE
                     absentStartedMs = nowMs
                     settleAwayQuietNext = false
+                    lastAbsentLogStep = 0L
                 } else if (presenceState == PresenceState.BRIEF_ABSENCE) {
                     val absentElapsed = nowMs - absentStartedMs
+                    val step = absentElapsed / 1_000L
+                    if (step > lastAbsentLogStep && absentElapsed < BRIEF_ABSENCE_LIMIT_MS) {
+                        lastAbsentLogStep = step
+                        logInfo(String.format(Locale.US, "PRESENCE: ABSENT %.1fs (armed=%b)", absentElapsed / 1000f, wasPresentArmed))
+                    }
+
                     if (absentElapsed >= BRIEF_ABSENCE_LIMIT_MS) {
-                        if (wasPresentLongEnough &&
-                            input.reactToAbsenceAndSuddenAppearance &&
-                            canInterruptSafely &&
-                            (nowMs - lastPresenceEventMs) >= PRESENCE_COOLDOWN_MS
-                        ) {
-                            presenceState = PresenceState.ABSENT_CALLED
-                            settleAwayQuietNext = true
-                            wasPresentLongEnough = false
-                            lastPresenceEventMs = nowMs
-                            lastEventType = "USER_LEFT_FRAME"
-                            emittedTrigger = SocialTrigger(
-                                eventType = "USER_LEFT_FRAME",
-                                prompt = "[SOCIAL_EVENT: USER_LEFT_FRAME user=$userLabel timeOfDay=$tod] " +
-                                    "The user was here and just stepped out of frame for several seconds. Say one brief casual line asking where they went (e.g., \"Hey, where'd you go?\")."
+                        if (wasPresentArmed) {
+                            wasArmedBeforeLeave = true
+                            // NOTE: USER_LEFT_FRAME is NEVER blocked by isUserSpeaking because user is absent!
+                            val blockReason = presenceBlockReason(
+                                reactEnabled = input.reactToAbsenceAndSuddenAppearance,
+                                isVoiceListening = input.isVoiceSessionListening,
+                                isAssistantSpeaking = input.isAssistantSpeaking,
+                                isToolBusy = input.isToolOrGestureFlowBusy,
+                                sinceLastPresenceMs = nowMs - lastPresenceEventMs
                             )
-                            logInfo("Emitted USER_LEFT_FRAME -> settling to AWAY_QUIET")
+                            if (blockReason == null) {
+                                presenceState = PresenceState.ABSENT_CALLED
+                                settleAwayQuietNext = true
+                                wasPresentArmed = false
+                                lastPresenceEventMs = nowMs
+                                lastEventType = "USER_LEFT_FRAME"
+                                emittedTrigger = SocialTrigger(
+                                    eventType = "USER_LEFT_FRAME",
+                                    prompt = "[SYSTEM EVENT] The user just walked out of camera view. Speak aloud right now in one short, casual friend-like sentence asking where they went."
+                                )
+                                logInfo(String.format(Locale.US, "PRESENCE: ABSENT %.1fs -> FIRING USER_LEFT_FRAME", absentElapsed / 1000f))
+                            } else {
+                                logBlocked("USER_LEFT_FRAME", blockReason, nowMs)
+                                presenceState = PresenceState.AWAY_QUIET
+                                wasPresentArmed = false
+                            }
                         } else {
+                            wasArmedBeforeLeave = false
                             presenceState = PresenceState.AWAY_QUIET
-                            wasPresentLongEnough = false
+                            wasPresentArmed = false
                         }
                     }
                 } else if (presenceState == PresenceState.ABSENT_CALLED || settleAwayQuietNext) {
@@ -293,13 +385,31 @@ class SocialCompanionEngine(
             }
 
             val presentDur = if (presenceState == PresenceState.PRESENT || presenceState == PresenceState.RETURN_EVENT) {
-                (nowMs - presentStartedMs).coerceAtLeast(0L)
+                (accumulatedPresentMs + (nowMs - presentStartedMs)).coerceAtLeast(0L)
             } else {
                 0L
             }
 
+            val hudLabel = when {
+                presenceState == PresenceState.RETURN_EVENT || nowMs < returnDisplayUntilMs -> "RETURNED"
+                presenceState == PresenceState.PRESENT -> {
+                    if (presentDur >= MIN_PRESENT_FOR_ABSENCE_MS) {
+                        "PRESENT (ARMED)"
+                    } else {
+                        String.format(Locale.US, "PRESENT %.1fs", presentDur / 1000f)
+                    }
+                }
+                presenceState == PresenceState.BRIEF_ABSENCE -> {
+                    val absSec = (nowMs - absentStartedMs).coerceAtLeast(0L) / 1000f
+                    String.format(Locale.US, "ABSENT %.1fs", absSec)
+                }
+                presenceState == PresenceState.ABSENT_CALLED -> "CALLED"
+                else -> "AWAY"
+            }
+
             val snap = SocialStateSnapshot(
                 presenceState = presenceState,
+                presenceHudLabel = hudLabel,
                 sustainedEmotion = input.sustainedEmotion,
                 instantEmotion = input.instantEmotion,
                 presentDurationMs = presentDur,
@@ -311,22 +421,36 @@ class SocialCompanionEngine(
         }
     }
 
+    private fun presenceBlockReason(
+        reactEnabled: Boolean,
+        isVoiceListening: Boolean,
+        isAssistantSpeaking: Boolean,
+        isToolBusy: Boolean,
+        sinceLastPresenceMs: Long
+    ): String? {
+        return when {
+            !reactEnabled -> "react_leave_return_off"
+            !isVoiceListening -> "voice_not_listening"
+            isAssistantSpeaking -> "assistant_speaking"
+            isToolBusy -> "tool_or_gesture_busy"
+            sinceLastPresenceMs < PRESENCE_COOLDOWN_MS -> "presence_cooldown_${PRESENCE_COOLDOWN_MS - sinceLastPresenceMs}ms"
+            else -> null
+        }
+    }
+
     private fun buildEmotionTrigger(emotion: EmotionKind, userLabel: String): SocialTrigger {
         return when (emotion) {
             EmotionKind.ANGRY -> SocialTrigger(
                 eventType = "USER_LOOKS_ANGRY",
-                prompt = "[SOCIAL_EVENT: USER_LOOKS_ANGRY user=$userLabel] The user looks frustrated or tense. " +
-                    "Lower your energy, stay calm and supportive, never lecture, and gently offer a quick breather or chill music."
+                prompt = "[SYSTEM EVENT] $userLabel looks frustrated or tense. Lower your energy, stay calm and supportive, never lecture, and gently offer a quick breather or chill music."
             )
             EmotionKind.SAD -> SocialTrigger(
                 eventType = "USER_LOOKS_SAD",
-                prompt = "[SOCIAL_EVENT: USER_LOOKS_SAD user=$userLabel] The user looks down or sad. " +
-                    "Validate their feelings first (never say \"don't be sad\" or dismiss it), speak warmly like a close friend, ask gently if everything's okay, and offer to listen or distract them."
+                prompt = "[SYSTEM EVENT] $userLabel looks down or sad. Validate their feelings first (never say \"don't be sad\" or dismiss it), speak warmly like a close friend, ask gently if everything's okay, and offer to listen or distract them."
             )
             else -> SocialTrigger(
                 eventType = "USER_LOOKS_HAPPY",
-                prompt = "[SOCIAL_EVENT: USER_LOOKS_HAPPY user=$userLabel] The user looks genuinely happy or cheerful! " +
-                    "Match their upbeat energy warmly in 1 to 2 short spoken sentences and celebrate with them."
+                prompt = "[SYSTEM EVENT] $userLabel looks genuinely happy! Match their upbeat energy warmly in 1 to 2 short spoken sentences."
             )
         }
     }
@@ -361,17 +485,28 @@ class SocialCompanionEngine(
         runCatching { Log.i(TAG, msg) }
     }
 
+    private fun logBlocked(event: String, reason: String, nowMs: Long) {
+        val key = "$event:$reason"
+        if (key != lastBlockLogKey || (nowMs - lastBlockLogMs) >= 2_500L) {
+            lastBlockLogKey = key
+            lastBlockLogMs = nowMs
+            logInfo("BLOCKED_BY: $reason (event=$event)")
+        }
+    }
+
     companion object {
         private const val TAG = "DeskBotSocial"
-        const val BRIEF_ABSENCE_LIMIT_MS = 4_500L
-        const val MIN_PRESENT_FOR_ABSENCE_MS = 10_000L
-        const val MIN_PRESENT_FOR_CHECKIN_MS = 10_000L
+        const val MIN_PRESENT_FOR_ABSENCE_MS = 5_000L
+        const val BRIEF_DROPOUT_PRESERVE_MS = 1_500L
+        const val BRIEF_ABSENCE_LIMIT_MS = 3_500L
+        const val MIN_PRESENT_FOR_CHECKIN_MS = 5_000L
         const val GLOBAL_COOLDOWN_MS = 75_000L
-        const val PRESENCE_COOLDOWN_MS = 20_000L
+        const val PRESENCE_COOLDOWN_MS = 12_000L
         const val SAME_EMOTION_COOLDOWN_MS = 180_000L // 3 minutes
         const val IGNORE_WINDOW_MS = 15_000L
         const val MAX_IGNORE_BACKOFF_EXP = 3
 
+        private const val RETURN_HUD_BADGE_MS = 1_500L
         private const val SUDDEN_ABSENCE_MAX_MS = 45_000L
         private const val SUDDEN_FACE_SCALE_THRESHOLD = 0.16f
         private const val SUDDEN_SCALE_JUMP_THRESHOLD = 0.06f

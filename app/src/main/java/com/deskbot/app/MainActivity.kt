@@ -119,7 +119,8 @@ class MainActivity : ComponentActivity() {
                         onTestApiKey = viewModel::testGeminiApiKey,
                         onRequestCameraPermission = ::requestCameraPermission,
                         onRequestMicPermission = ::requestMicrophonePermission,
-                        onOpenAppSettings = ::openAppSystemSettings
+                        onOpenAppSettings = ::openAppSystemSettings,
+                        onRefreshPermissions = { viewModel.refreshPermissions(this) }
                     )
                 }
             }
@@ -170,11 +171,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openWriteSettingsScreen() {
-        val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
-            data = Uri.fromParts("package", packageName, null)
+        val pkgIntent = Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            Uri.parse("package:$packageName")
+        ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { startActivity(intent) }
+        runCatching { startActivity(pkgIntent) }
+            .recoverCatching {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
             .onFailure { openAppSystemSettings() }
     }
 }

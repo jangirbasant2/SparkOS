@@ -84,6 +84,8 @@ class GeminiLiveVoiceEngine(
     @Volatile
     private var userVoiceRmsActive = false
     @Volatile
+    private var micPauseUntilMs = 0L
+    @Volatile
     private var pendingVoiceLatencyStartMs = 0L
     @Volatile
     private var isExecutingToolCall = false
@@ -140,6 +142,7 @@ class GeminiLiveVoiceEngine(
         }
 
         // Phase 4.5 continuous SocialCompanionEngine ticker (tracks presence/emotion offline too; only speaks when LIVE)
+        Log.i(TAG, "SocialCompanion loop started (proactivity=${settingsRepository.settings.value.companionProactivity}, leaveReact=${settingsRepository.settings.value.reactToAbsenceAndSuddenAppearance})")
         scope.launch {
             while (isActive) {
                 delay(SOCIAL_EVAL_INTERVAL_MS)
@@ -186,7 +189,8 @@ class GeminiLiveVoiceEngine(
 
         val audioStarted = audioEngine.start(
             onCapturedPcmChunk = { pcmBytes ->
-                if (webSocketClient.isReady()) {
+                val nowMs = SystemClock.uptimeMillis()
+                if (webSocketClient.isReady() && nowMs >= micPauseUntilMs) {
                     webSocketClient.sendAudioChunk(pcmBytes)
                 }
             },
@@ -309,9 +313,10 @@ class GeminiLiveVoiceEngine(
                         knownGestureReactTimestamps[activeGesture.label] = nowMs
                         lastContextPushMs = nowMs
                         pendingVoiceLatencyStartMs = nowMs
-                        webSocketClient.sendClientText(
-                            "[VISION_EVENT] The user is showing gesture '${activeGesture.label}' (${t.recognizedFace.displayLabel}, ${t.faceBehavior.sustainedEmotion.name}). Acknowledge naturally in one short friendly phrase.",
-                            turnComplete = true
+                        micPauseUntilMs = nowMs + PROACTIVE_MIC_PAUSE_MS
+                        webSocketClient.sendAudioStreamEnd()
+                        webSocketClient.sendRealtimeText(
+                            "[VISION_EVENT] The user is showing gesture '${activeGesture.label}' (${t.recognizedFace.displayLabel}, ${t.faceBehavior.sustainedEmotion.name}). Acknowledge naturally in one short friendly phrase."
                         )
                         continue
                     }
@@ -357,8 +362,11 @@ class GeminiLiveVoiceEngine(
                 webSocketClient.sendVideoFrame(freshJpeg)
             }
             val prompt = "[SYSTEM_EVENT] The user has been holding an unrecognized ${event.handCount}-hand gesture steady for 1.5 seconds. Ask them out loud right now in one short friendly sentence what they are doing or what this gesture means. Once they tell you what it is, call the save_custom_gesture tool to remember it."
-            pendingVoiceLatencyStartMs = SystemClock.uptimeMillis()
-            webSocketClient.sendClientText(prompt, turnComplete = true)
+            val dispatchNowMs = SystemClock.uptimeMillis()
+            pendingVoiceLatencyStartMs = dispatchNowMs
+            micPauseUntilMs = dispatchNowMs + PROACTIVE_MIC_PAUSE_MS
+            webSocketClient.sendAudioStreamEnd()
+            webSocketClient.sendRealtimeText(prompt)
             Log.i(TAG, "Triggered proactive voice question for UnknownGestureHeld (${event.handCount}H)")
         }
     }
@@ -393,9 +401,11 @@ class GeminiLiveVoiceEngine(
 
         val trigger = eval.trigger ?: return
         if (webSocketClient.isReady() && _state.value == VoiceState.LISTENING) {
+            micPauseUntilMs = nowMs + PROACTIVE_MIC_PAUSE_MS
             pendingVoiceLatencyStartMs = nowMs
-            webSocketClient.sendClientText(trigger.prompt, turnComplete = true)
-            Log.i(TAG, "Dispatched SocialCompanion trigger=${trigger.eventType}")
+            webSocketClient.sendAudioStreamEnd()
+            webSocketClient.sendRealtimeText(trigger.prompt)
+            Log.i(TAG, "Dispatched proactive realtimeInput.text trigger=${trigger.eventType}")
         }
     }
 
@@ -403,19 +413,21 @@ class GeminiLiveVoiceEngine(
         when (msg) {
             is LiveServerMessage.SetupComplete -> {
                 loggedResponseAudioForTurn = false
+                micPauseUntilMs = 0L
                 pendingVoiceLatencyStartMs = 0L
                 socialCompanionEngine.recordAssistantOrToolActivity(SystemClock.uptimeMillis())
                 _liveSnapshot.update { it.copy(errorMessage = null) }
             }
             is LiveServerMessage.AudioChunk -> {
+                micPauseUntilMs = 0L
                 val startMs = pendingVoiceLatencyStartMs
                 if (startMs > 0L) {
                     val lat = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(1L)
                     pendingVoiceLatencyStartMs = 0L
                     _liveSnapshot.update { it.copy(voiceLatencyMs = lat) }
-                    Log.i(TAG, "First playback audio byte: voiceLatencyMs=${lat}ms (${msg.pcmBytes.size}B chunk)")
+                    Log.i(TAG, "WS_RECV: audio bytes=${msg.pcmBytes.size} (voiceLatencyMs=${lat}ms)")
                 } else if (!loggedResponseAudioForTurn) {
-                    Log.i(TAG, "Receiving Gemini Live 24kHz PCM response audio (${msg.pcmBytes.size}B chunk)")
+                    Log.i(TAG, "WS_RECV: audio bytes=${msg.pcmBytes.size} (turn start)")
                 }
                 loggedResponseAudioForTurn = true
                 audioEngine.enqueuePlaybackAudio(msg.pcmBytes)
@@ -505,6 +517,7 @@ class GeminiLiveVoiceEngine(
         private const val TAG = "DeskBotVoice"
         private const val VIDEO_STREAM_INTERVAL_MS = 2_000L // 0.5 FPS low-data stream
         private const val SOCIAL_EVAL_INTERVAL_MS = 500L
+        private const val PROACTIVE_MIC_PAUSE_MS = 350L
         private const val CONTEXT_POLL_INTERVAL_MS = 1_000L
         private const val SILENT_CONTEXT_MIN_INTERVAL_MS = 4_000L
         private const val SILENT_CONTEXT_REFRESH_MS = 8_000L

@@ -343,6 +343,24 @@ object GeminiLiveProtocol {
             .toString()
     }
 
+    /**
+     * Official concurrent live text turn during an active audio stream on `BidiGenerateContent`.
+     */
+    fun buildRealtimeTextJson(text: String): String {
+        return JSONObject()
+            .put("realtimeInput", JSONObject().put("text", text))
+            .toString()
+    }
+
+    /**
+     * Signals end of buffered audio utterance before injecting a proactive realtime text event.
+     */
+    fun buildRealtimeAudioStreamEndJson(): String {
+        return JSONObject()
+            .put("realtimeInput", JSONObject().put("audioStreamEnd", true))
+            .toString()
+    }
+
     fun buildClientContentJson(text: String, turnComplete: Boolean): String {
         val turn = JSONObject()
             .put("role", "user")

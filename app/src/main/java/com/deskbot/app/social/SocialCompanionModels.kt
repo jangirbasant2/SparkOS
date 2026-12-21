@@ -37,6 +37,7 @@ data class SocialTrigger(
  */
 data class SocialStateSnapshot(
     val presenceState: PresenceState = PresenceState.AWAY_QUIET,
+    val presenceHudLabel: String = "AWAY",
     val sustainedEmotion: EmotionKind = EmotionKind.NEUTRAL,
     val instantEmotion: EmotionKind = EmotionKind.NEUTRAL,
     val presentDurationMs: Long = 0L,

@@ -24,6 +24,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Abstract host-only phone controller enabling pure JVM unit testing alongside real Android execution.
@@ -167,7 +168,7 @@ class LocalPhoneController(
 
     override fun setScreenBrightnessJson(percent: Int): JSONObject {
         val clamped = percent.coerceIn(5, 100)
-        val fraction = clamped / 100f
+        val fraction = (clamped / 100f).coerceIn(0.05f, 1.0f)
         onWindowBrightnessUpdate(fraction)
 
         val sysUpdated = if (Settings.System.canWrite(appContext)) {
@@ -180,7 +181,7 @@ class LocalPhoneController(
                 Settings.System.putInt(
                     appContext.contentResolver,
                     Settings.System.SCREEN_BRIGHTNESS,
-                    ((clamped / 100f) * 255f).toInt().coerceIn(5, 255)
+                    (fraction * 255f).roundToInt().coerceIn(0, 255)
                 )
                 true
             }.getOrDefault(false)

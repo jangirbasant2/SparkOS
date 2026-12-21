@@ -601,7 +601,7 @@ private fun Phase2StatusBar(
             )
             Text(text = "|", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.BorderSubtle)
             Text(
-                text = "SOCIAL: ${socialState.presenceState.name}",
+                text = "SOCIAL: ${socialState.presenceHudLabel}",
                 style = MaterialTheme.typography.labelSmall,
                 color = DeskBotColors.TextPrimary
             )

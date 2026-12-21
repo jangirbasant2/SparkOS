@@ -175,14 +175,26 @@ class HybridVisionCoordinator(
                 candidates = rawCandidates,
                 previousCenter = smoother.previousCenter
             )
+            val activeFaceBox = activeFaces.firstOrNull()?.boundingBox
+                ?: rawCandidates.getOrNull(bestIdx.coerceAtLeast(0))?.boundingBox
 
-            // Merge HandLandmarker skeletons with Pose forearm-to-wrist fallbacks, then One Euro smooth
+            val filteredSkeletonHands = CoordinateMapper.filterFalseFaceSkinHands(
+                hands = activeSkeletonHands,
+                faceBox = activeFaceBox
+            )
+            val filteredArmFallbacks = CoordinateMapper.filterPoseArmFallbacksOutsideFace(
+                armFallbacks = activeArmFallbacks,
+                faceBox = activeFaceBox,
+                skeletonHandsCount = filteredSkeletonHands.size
+            )
+
+            // Merge HandLandmarker skeletons with strict non-face Pose forearm-to-wrist fallbacks
             val mergedHands = if (!handTrackingEnabled) {
                 emptyList()
             } else if (gloveAssistEnabled) {
-                CoordinateMapper.mergeHandsWithWristFallback(activeSkeletonHands, activeArmFallbacks)
+                CoordinateMapper.mergeHandsWithWristFallback(filteredSkeletonHands, filteredArmFallbacks)
             } else {
-                activeSkeletonHands
+                filteredSkeletonHands
             }
             val smoothedHands = if (mergedHands.isNotEmpty()) {
                 oneEuroHandFilter.smooth(mergedHands, nowMs)

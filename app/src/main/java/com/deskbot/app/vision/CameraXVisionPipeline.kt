@@ -87,6 +87,10 @@ class CameraXVisionPipeline(
     private val poseExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "DeskBot-PoseWorker").apply { priority = Thread.NORM_PRIORITY }
     }
+    private val trackerInitExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskBot-TrackerInit").apply { priority = Thread.NORM_PRIORITY }
+    }
+    private val trackerInitLock = Any()
 
     private val _results = MutableStateFlow(VisionResult())
     override val results: StateFlow<VisionResult> = _results.asStateFlow()
@@ -104,8 +108,11 @@ class CameraXVisionPipeline(
     private var boundPreviewView: PreviewView? = null
     private var observedPreviewView: PreviewView? = null
 
+    @Volatile
     private var faceTracker: MediaPipeFaceTracker? = null
+    @Volatile
     private var poseTracker: MediaPipePoseTracker? = null
+    @Volatile
     private var handTracker: MediaPipeHandTracker? = null
     private val coordinator = HybridVisionCoordinator(
         faceRecognitionTracker = faceRecognitionTracker,
@@ -123,7 +130,9 @@ class CameraXVisionPipeline(
     @Volatile
     private var gloveAssistedEnabled = initialGloveAssistedEnabled
 
+    @Volatile
     private var mediaPipeInitError: String? = null
+    private val trackerInitQueued = AtomicBoolean(false)
     private val isReleased = AtomicBoolean(false)
 
     // Strict drop-if-busy gates (zero frame queueing)
@@ -243,7 +252,7 @@ class CameraXVisionPipeline(
         }
 
         _pipelineState.value = VisionPipelineState.Initializing
-        ensureTrackersInitialized()
+        ensureTrackersInitializedAsync()
 
         val providerFuture = ProcessCameraProvider.getInstance(appContext)
         providerFuture.addListener(
@@ -293,10 +302,11 @@ class CameraXVisionPipeline(
     override fun setBlendshapesEnabled(enabled: Boolean) {
         if (blendshapesEnabled == enabled) return
         blendshapesEnabled = enabled
-        faceTracker?.close()
+        val previous = faceTracker
         faceTracker = null
+        faceExecutor.execute { runCatching { previous?.close() } }
         if (boundLifecycleOwner != null) {
-            ensureTrackersInitialized()
+            ensureTrackersInitializedAsync()
         }
     }
 
@@ -421,7 +431,45 @@ class CameraXVisionPipeline(
         }
     }
 
-    private fun ensureTrackersInitialized() {
+    private fun ensureTrackersInitializedAsync() {
+        if (isReleased.get()) return
+        if (!trackerInitQueued.compareAndSet(false, true)) return
+        trackerInitExecutor.execute {
+            try {
+                if (!isReleased.get()) {
+                    ensureTrackersInitialized()
+                    updatePipelineStateAfterInit()
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Background MediaPipe initialization failed", t)
+                mediaPipeInitError = t.message ?: "MediaPipe init failed"
+                updatePipelineStateAfterInit()
+            } finally {
+                trackerInitQueued.set(false)
+            }
+        }
+    }
+
+    private fun updatePipelineStateAfterInit() {
+        if (isReleased.get()) return
+        val initError = mediaPipeInitError
+        val lens = _activeLens.value
+        val currentState = _pipelineState.value
+        if (initError != null && faceTracker == null && poseTracker == null) {
+            _pipelineState.value = VisionPipelineState.Error("MediaPipe error: $initError")
+        } else if (cameraProvider != null || currentState is VisionPipelineState.Running) {
+            val delegateSummary = faceTracker?.activeDelegateLabel
+                ?: handTracker?.activeDelegateLabel
+                ?: poseTracker?.activeDelegateLabel
+                ?: if (trackerInitQueued.get()) "INIT" else "NO-MP"
+            _pipelineState.value = VisionPipelineState.Running(
+                activeLens = lens,
+                delegateLabel = delegateSummary
+            )
+        }
+    }
+
+    private fun ensureTrackersInitialized() = synchronized(trackerInitLock) {
         mediaPipeInitError = null
 
         if (faceTracker == null) {
@@ -432,6 +480,7 @@ class CameraXVisionPipeline(
             )
             if (candidate.initialize()) {
                 faceTracker = candidate
+                updatePipelineStateAfterInit()
             } else {
                 mediaPipeInitError = candidate.lastInitError ?: "Failed to load face_landmarker.task"
                 candidate.close()
@@ -445,6 +494,7 @@ class CameraXVisionPipeline(
             )
             if (candidate.initialize()) {
                 handTracker = candidate
+                updatePipelineStateAfterInit()
             } else {
                 val err = candidate.lastInitError ?: "Failed to load hand_landmarker.task"
                 mediaPipeInitError = listOfNotNull(mediaPipeInitError, err).joinToString(" | ")
@@ -559,7 +609,7 @@ class CameraXVisionPipeline(
                 val delegateSummary = faceTracker?.activeDelegateLabel
                     ?: handTracker?.activeDelegateLabel
                     ?: poseTracker?.activeDelegateLabel
-                    ?: "NO-MP"
+                    ?: if (trackerInitQueued.get()) "INIT" else "NO-MP"
                 VisionPipelineState.Running(
                     activeLens = lens,
                     delegateLabel = delegateSummary
@@ -1132,6 +1182,7 @@ class CameraXVisionPipeline(
             voiceCompressBuffer?.recycle()
             voiceCompressBuffer = null
         }
+        trackerInitExecutor.shutdown()
         analysisExecutor.shutdown()
         faceExecutor.shutdown()
         handExecutor.shutdown()

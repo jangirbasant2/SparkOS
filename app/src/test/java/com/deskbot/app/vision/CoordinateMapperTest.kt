@@ -133,9 +133,10 @@ class CoordinateMapperTest {
     @Test
     fun `extractPoseArmFallbacks and mergeHandsWithWristFallback track gloved hands`() {
         val poseLandmarks = MutableList(23) { PoseLandmarkInput(0.5f, 0.5f, 0.0f) }
-        poseLandmarks[13] = PoseLandmarkInput(0.25f, 0.70f, 0.9f) // left elbow
-        poseLandmarks[15] = PoseLandmarkInput(0.30f, 0.50f, 0.9f) // left wrist
-        poseLandmarks[19] = PoseLandmarkInput(0.32f, 0.42f, 0.8f) // left index
+        poseLandmarks[11] = PoseLandmarkInput(0.18f, 0.45f, 0.9f, presence = 0.9f) // left shoulder
+        poseLandmarks[13] = PoseLandmarkInput(0.25f, 0.70f, 0.9f, presence = 0.9f) // left elbow
+        poseLandmarks[15] = PoseLandmarkInput(0.30f, 0.50f, 0.9f, presence = 0.9f) // left wrist
+        poseLandmarks[19] = PoseLandmarkInput(0.32f, 0.42f, 0.8f, presence = 0.8f) // left index
 
         val fallbacks = CoordinateMapper.extractPoseArmFallbacks(poseLandmarks, poseInputIsMirrored = false)
         assertEquals(1, fallbacks.size)

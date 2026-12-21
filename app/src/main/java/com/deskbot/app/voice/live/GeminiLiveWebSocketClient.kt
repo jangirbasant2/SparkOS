@@ -164,6 +164,20 @@ class GeminiLiveWebSocketClient(
         return sendRaw(GeminiLiveProtocol.buildRealtimeVideoJson(jpegBytes))
     }
 
+    fun sendRealtimeText(text: String): Boolean {
+        if (!setupAcknowledged.get() || text.isBlank()) return false
+        val ok = sendRaw(GeminiLiveProtocol.buildRealtimeTextJson(text))
+        Log.i(TAG, "WS_SEND: realtimeInput.text ok=$ok -> ${text.take(96)}")
+        return ok
+    }
+
+    fun sendAudioStreamEnd(): Boolean {
+        if (!setupAcknowledged.get()) return false
+        val ok = sendRaw(GeminiLiveProtocol.buildRealtimeAudioStreamEndJson())
+        Log.i(TAG, "WS_SEND: realtimeInput.audioStreamEnd ok=$ok")
+        return ok
+    }
+
     fun sendClientText(text: String, turnComplete: Boolean): Boolean {
         if (!setupAcknowledged.get() || text.isBlank()) return false
         return sendRaw(GeminiLiveProtocol.buildClientContentJson(text, turnComplete))

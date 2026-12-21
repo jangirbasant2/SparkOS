@@ -54,6 +54,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.AssistantVoice
 import com.deskbot.app.core.config.LiveVoiceModel
@@ -95,8 +97,12 @@ fun SettingsScreen(
     onRequestCameraPermission: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onRefreshPermissions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        onRefreshPermissions()
+    }
     var revealApiKey by remember { mutableStateOf(false) }
     var enrollNameDraft by remember { mutableStateOf("") }
     var renameTargetGesture by remember { mutableStateOf<CustomGesture?>(null) }
@@ -373,6 +379,16 @@ fun SettingsScreen(
                         onGrant = onOpenAccessibilitySettings,
                         onOpenSettings = onOpenAccessibilitySettings
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Blocked by Restricted Setting? Open App Info \u2192 \u22EE menu \u2192 Allow restricted settings, then return to Accessibility.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DeskBotColors.TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(onClick = onOpenAppSettings) {
+                        Text("Open App Info", style = MaterialTheme.typography.labelSmall)
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
                     PermissionRow(
                         name = "Modify System Settings (Brightness)",

@@ -482,7 +482,7 @@ class DuplexAudioEngine(
         const val INPUT_CHUNK_BYTES = 960 // 30ms of 16kHz 16-bit mono PCM (low-latency 20-40ms range)
         const val OUTPUT_SAMPLE_RATE_HZ = 24_000
         private const val OUTPUT_CHUNK_MIN_BYTES = 2_400
-        private const val SPEECH_ACTIVE_RMS_THRESHOLD = 0.14f
-        private const val SPEECH_END_SILENCE_MS = 450L
+        private const val SPEECH_ACTIVE_RMS_THRESHOLD = 0.22f
+        private const val SPEECH_END_SILENCE_MS = 400L
     }
 }
