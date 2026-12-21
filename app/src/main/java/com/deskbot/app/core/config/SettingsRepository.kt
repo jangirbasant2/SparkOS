@@ -20,6 +20,10 @@ import java.security.GeneralSecurityException
 interface SettingsRepository {
     val settings: StateFlow<AppSettings>
 
+    fun setDisplayMode(mode: DisplayMode)
+    fun setAvatarPalette(palette: AvatarPalette)
+    fun setRetroPixelGridEffect(enabled: Boolean)
+
     fun setShowCameraOverlay(enabled: Boolean)
     fun setShowMotorTelemetry(enabled: Boolean)
     fun setShowFaceContours(enabled: Boolean)
@@ -56,9 +60,33 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     private val _settings = MutableStateFlow(readSettingsSnapshot())
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    override fun setDisplayMode(mode: DisplayMode) {
+        val debugCamera = mode == DisplayMode.CAMERA_DEBUG
+        prefs.edit {
+            putString(KEY_DISPLAY_MODE, mode.name)
+            putBoolean(KEY_SHOW_CAMERA_OVERLAY, debugCamera)
+        }
+        _settings.update {
+            it.copy(
+                displayMode = mode,
+                showCameraOverlay = debugCamera
+            )
+        }
+    }
+
+    override fun setAvatarPalette(palette: AvatarPalette) {
+        prefs.edit { putString(KEY_AVATAR_PALETTE, palette.name) }
+        _settings.update { it.copy(avatarPalette = palette) }
+    }
+
+    override fun setRetroPixelGridEffect(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_RETRO_PIXEL_GRID, enabled) }
+        _settings.update { it.copy(retroPixelGridEffect = enabled) }
+    }
+
     override fun setShowCameraOverlay(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_SHOW_CAMERA_OVERLAY, enabled) }
-        _settings.update { it.copy(showCameraOverlay = enabled) }
+        val nextMode = if (enabled) DisplayMode.CAMERA_DEBUG else DisplayMode.AVATAR
+        setDisplayMode(nextMode)
     }
 
     override fun setShowMotorTelemetry(enabled: Boolean) {
@@ -167,9 +195,16 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         val proactivityName = prefs.getString(KEY_COMPANION_PROACTIVITY, SocialProactivityMode.FRIEND.name)
         val proactivity = SocialProactivityMode.entries.firstOrNull { it.name == proactivityName }
             ?: SocialProactivityMode.FRIEND
+        val displayModeName = prefs.getString(KEY_DISPLAY_MODE, DisplayMode.AVATAR.name)
+        val displayMode = DisplayMode.entries.firstOrNull { it.name == displayModeName } ?: DisplayMode.AVATAR
+        val paletteName = prefs.getString(KEY_AVATAR_PALETTE, AvatarPalette.NEON_LIME.name)
+        val palette = AvatarPalette.entries.firstOrNull { it.name == paletteName } ?: AvatarPalette.NEON_LIME
         val storedKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty()
         return AppSettings(
-            showCameraOverlay = prefs.getBoolean(KEY_SHOW_CAMERA_OVERLAY, true),
+            displayMode = displayMode,
+            avatarPalette = palette,
+            retroPixelGridEffect = prefs.getBoolean(KEY_RETRO_PIXEL_GRID, true),
+            showCameraOverlay = displayMode == DisplayMode.CAMERA_DEBUG,
             showMotorTelemetry = prefs.getBoolean(KEY_SHOW_MOTOR_TELEMETRY, true),
             showFaceContours = prefs.getBoolean(KEY_SHOW_FACE_CONTOURS, true),
             enableHandTracking = prefs.getBoolean(KEY_ENABLE_HAND_TRACKING, true),
@@ -224,6 +259,9 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     companion object {
         private const val TAG = "DeskBotSettings"
         private const val PREFS_FILE_NAME = "deskbot_secure_prefs"
+        private const val KEY_DISPLAY_MODE = "display_mode"
+        private const val KEY_AVATAR_PALETTE = "avatar_palette"
+        private const val KEY_RETRO_PIXEL_GRID = "retro_pixel_grid_effect"
         private const val KEY_SHOW_CAMERA_OVERLAY = "show_camera_overlay"
         private const val KEY_SHOW_MOTOR_TELEMETRY = "show_motor_telemetry"
         private const val KEY_SHOW_FACE_CONTOURS = "show_face_contours"

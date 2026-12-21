@@ -2,7 +2,9 @@ package com.deskbot.app
 
 import android.app.Application
 import com.deskbot.app.avatar.AvatarController
-import com.deskbot.app.avatar.StandbyAvatarStub
+import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.studio.CustomPixelPackRepository
+import com.deskbot.app.avatar.studio.JsonCustomPixelPackRepository
 import com.deskbot.app.core.config.ApiKeyVerifier
 import com.deskbot.app.core.config.EncryptedSettingsRepository
 import com.deskbot.app.core.config.GeminiApiKeyVerifier
@@ -86,6 +88,12 @@ class AppContainer(application: Application) {
         )
     }
 
+    val deskBotAvatarController: DeskBotAvatarController by lazy { DeskBotAvatarController() }
+    val avatarController: AvatarController get() = deskBotAvatarController
+    val customPixelPackRepository: CustomPixelPackRepository by lazy {
+        JsonCustomPixelPackRepository(application)
+    }
+
     val voiceEngine: VoiceAssistantEngine by lazy {
         GeminiLiveVoiceEngine(
             context = application,
@@ -94,12 +102,12 @@ class AppContainer(application: Application) {
             customGestureRepository = customGestureRepository,
             gesturePromptBridge = voiceGesturePromptBridge,
             socialCompanionEngine = socialCompanionEngine,
-            phoneControlGateway = localPhoneController
+            phoneControlGateway = localPhoneController,
+            avatarController = deskBotAvatarController
         )
     }
 
-    // Future-phase subsystem stubs (Phases 5-12)
-    val avatarController: AvatarController by lazy { StandbyAvatarStub() }
+    // Future-phase subsystem stubs (Phases 6-12)
     val smartHomeController: SmartHomeController by lazy { LocalSmartHomeStub() }
     val actuatorController: RobotActuatorController by lazy { SimulatedActuatorStub() }
 }

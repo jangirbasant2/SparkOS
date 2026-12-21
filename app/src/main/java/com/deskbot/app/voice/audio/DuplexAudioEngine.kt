@@ -74,6 +74,9 @@ class DuplexAudioEngine(
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
+    private val _micAudioLevel = MutableStateFlow(0f)
+    val micAudioLevel: StateFlow<Float> = _micAudioLevel.asStateFlow()
+
     private val _isSpeakingOutput = MutableStateFlow(false)
     val isSpeakingOutput: StateFlow<Boolean> = _isSpeakingOutput.asStateFlow()
 
@@ -270,6 +273,7 @@ class DuplexAudioEngine(
                     }
                     if (filled > 0 && isRunning.get()) {
                         if (isMutedFlag.get()) {
+                            _micAudioLevel.value = 0f
                             if (!_isSpeakingOutput.value) _audioLevel.value = 0f
                             if (userSpeechCurrentlyActive) {
                                 userSpeechCurrentlyActive = false
@@ -277,6 +281,7 @@ class DuplexAudioEngine(
                             }
                         } else {
                             val rms = computeNormalizedRms(readBuf, filled)
+                            _micAudioLevel.value = rms
                             if (!_isSpeakingOutput.value) {
                                 _audioLevel.value = rms
                             }
@@ -327,6 +332,7 @@ class DuplexAudioEngine(
         }
         _isSpeakingOutput.value = false
         _audioLevel.value = 0f
+        _micAudioLevel.value = 0f
         Log.i(TAG, "Barge-in triggered: playback queue drained & AudioTrack flushed")
     }
 
@@ -356,6 +362,7 @@ class DuplexAudioEngine(
         restoreAudioMode()
         _isSpeakingOutput.value = false
         _audioLevel.value = 0f
+        _micAudioLevel.value = 0f
     }
 
     fun release() {

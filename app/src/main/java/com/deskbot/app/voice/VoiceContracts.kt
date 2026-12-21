@@ -30,6 +30,7 @@ data class VoiceLiveSnapshot(
     val userCaption: String = "",
     val assistantCaption: String = "",
     val audioLevel: Float = 0f,
+    val micAudioLevel: Float = 0f,
     val voiceLatencyMs: Long = 0L,
     val isMuted: Boolean = false,
     val errorMessage: String? = null,

@@ -3,6 +3,9 @@ package com.deskbot.app.voice.bridge
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.deskbot.app.avatar.engine.AvatarFaceExpression
+import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.core.config.SettingsRepository
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.social.SocialCompanionEngine
@@ -49,6 +52,7 @@ class GeminiLiveVoiceEngine(
     val gesturePromptBridge: VoiceGesturePromptBridge,
     private val socialCompanionEngine: SocialCompanionEngine = SocialCompanionEngine(),
     private val phoneControlGateway: HostPhoneControlGateway? = null,
+    private val avatarController: DeskBotAvatarController? = null,
     private val webSocketClient: GeminiLiveWebSocketClient = GeminiLiveWebSocketClient(),
     private val audioEngine: DuplexAudioEngine = DuplexAudioEngine(context)
 ) : VoiceAssistantEngine {
@@ -63,6 +67,24 @@ class GeminiLiveVoiceEngine(
         onSetPreviewVisible = { visible -> settingsRepository.setShowCameraOverlay(visible) },
         phoneControlGateway = phoneControlGateway,
         isPhoneControlEnabled = { settingsRepository.settings.value.enableLocalPhoneControl },
+        onSetAvatarExpression = { rawExpr ->
+            val parsed = AvatarFaceExpression.fromNameOrAlias(rawExpr)
+            if (parsed != null) {
+                avatarController?.setVoiceExpressionOverride(parsed)
+                true
+            } else {
+                false
+            }
+        },
+        onSetAvatarPalette = { rawPalette ->
+            val parsed = AvatarPalette.fromNameOrAlias(rawPalette)
+            if (parsed != null) {
+                settingsRepository.setAvatarPalette(parsed)
+                true
+            } else {
+                false
+            }
+        },
         onVoiceEvent = { evt -> _events.tryEmit(evt) }
     )
 
@@ -118,12 +140,22 @@ class GeminiLiveVoiceEngine(
             }
         }
 
-        // Reflect live audio RMS level & mute flag
+        // Reflect live audio RMS level, mic amplitude, & mute flag
         scope.launch {
-            combine(audioEngine.audioLevel, audioEngine.isMuted) { level, muted ->
-                level to muted
-            }.collect { (level, muted) ->
-                _liveSnapshot.update { it.copy(audioLevel = level, isMuted = muted) }
+            combine(
+                audioEngine.audioLevel,
+                audioEngine.micAudioLevel,
+                audioEngine.isMuted
+            ) { level, micLevel, muted ->
+                Triple(level, micLevel, muted)
+            }.collect { (level, micLevel, muted) ->
+                _liveSnapshot.update {
+                    it.copy(
+                        audioLevel = level,
+                        micAudioLevel = micLevel,
+                        isMuted = muted
+                    )
+                }
             }
         }
 

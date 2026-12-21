@@ -58,6 +58,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.AssistantVoice
+import com.deskbot.app.core.config.AvatarPalette
+import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.LiveVoiceModel
 import com.deskbot.app.core.config.SocialProactivityMode
 import com.deskbot.app.ui.DeskBotUiState
@@ -69,6 +71,10 @@ import com.deskbot.app.vision.recognition.FaceProfile
 fun SettingsScreen(
     uiState: DeskBotUiState,
     onBack: () -> Unit,
+    onSelectDisplayMode: (DisplayMode) -> Unit,
+    onSelectAvatarPalette: (AvatarPalette) -> Unit,
+    onToggleRetroPixelGrid: (Boolean) -> Unit,
+    onOpenPixelStudio: () -> Unit,
     onToggleCameraOverlay: (Boolean) -> Unit,
     onToggleMotorTelemetry: (Boolean) -> Unit,
     onToggleFaceContours: (Boolean) -> Unit,
@@ -143,7 +149,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "PHASE 1–4.5 CONFIGURATION & MODULAR READINESS",
+                        text = "PHASE 1–5 COMPANION FACE, VISION, VOICE & CONTROL",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
@@ -173,10 +179,78 @@ fun SettingsScreen(
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
             ) {
+                SectionCard(title = "PHASE 5 · PIXEL-ART FACE & STUDIO") {
+                    Text("Display Mode", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DisplayMode.entries.forEach { mode ->
+                            val selected = uiState.settings.displayMode == mode
+                            Button(
+                                onClick = { onSelectDisplayMode(mode) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) DeskBotColors.LimeTrack else DeskBotColors.SurfaceElevated,
+                                    contentColor = if (selected) DeskBotColors.BlackVoid else DeskBotColors.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = mode.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.Black else DeskBotColors.TextPrimary
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Avatar Palette", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AvatarPalette.entries.forEach { pal ->
+                            val selected = uiState.settings.avatarPalette == pal
+                            Button(
+                                onClick = { onSelectAvatarPalette(pal) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) Color(pal.primaryArgb) else DeskBotColors.SurfaceElevated,
+                                    contentColor = if (selected) Color.Black else DeskBotColors.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = pal.displayLabel.split(" ").last().uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.Black else Color(pal.primaryArgb)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingSwitchRow(
+                        title = "Retro Pixel Grid / LED Matrix Glow",
+                        subtitle = "Crisp 1px matrix gap and subtle neon glow across 64×36 virtual blocks.",
+                        checked = uiState.settings.retroPixelGridEffect,
+                        onCheckedChange = onToggleRetroPixelGrid
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onOpenPixelStudio,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = DeskBotColors.LimeTrack,
+                            contentColor = DeskBotColors.BlackVoid
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (uiState.customPixelPack.enabled) "Open Pixel Face Studio (Custom Active)" else "Customize Pixel Face (Open Studio)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.Black
+                        )
+                    }
+                }
+
                 SectionCard(title = "VISION & HUD OVERLAY") {
                     SettingSwitchRow(
-                        title = "Show Camera Feed & Debug Overlay",
-                        subtitle = "Default ON for Phases 1–4. Turn OFF for Standby mode (preps Phase 5 pixel-art face).",
+                        title = "Show Camera Feed & Debug HUD",
+                        subtitle = "Switches between Full Camera Debug HUD (ON) and Pixel-Art Face (OFF). Background tracking stays active either way.",
                         checked = uiState.settings.showCameraOverlay,
                         onCheckedChange = onToggleCameraOverlay
                     )

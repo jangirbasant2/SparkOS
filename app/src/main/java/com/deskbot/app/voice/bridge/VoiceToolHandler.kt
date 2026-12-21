@@ -79,6 +79,8 @@ class VoiceToolHandler(
     private val onSetPreviewVisible: (Boolean) -> Unit,
     private val phoneControlGateway: HostPhoneControlGateway? = null,
     private val isPhoneControlEnabled: () -> Boolean = { true },
+    private val onSetAvatarExpression: (String) -> Boolean = { false },
+    private val onSetAvatarPalette: (String) -> Boolean = { false },
     private val onVoiceEvent: (VoiceEvent) -> Unit = {}
 ) {
     data class ToolExecutionResult(
@@ -92,6 +94,8 @@ class VoiceToolHandler(
             "get_live_vision_state" -> handleGetLiveVisionState()
             "list_known_gestures" -> handleListKnownGestures()
             "set_camera_preview_visible" -> handleSetPreviewVisible(call)
+            "set_avatar_expression" -> handleSetAvatarExpression(call)
+            "set_avatar_palette" -> handleSetAvatarPalette(call)
             "get_phone_status",
             "control_volume",
             "control_media",
@@ -198,6 +202,35 @@ class VoiceToolHandler(
         return JSONObject()
             .put("status", "ok")
             .put("camera_preview_visible", visible)
+            .put("display_mode", if (visible) "CAMERA_DEBUG" else "AVATAR")
+    }
+
+    private fun handleSetAvatarExpression(call: LiveFunctionCall): JSONObject {
+        val expr = argString(call, "expression")
+        val applied = expr.isNotBlank() && onSetAvatarExpression(expr)
+        return if (applied) {
+            JSONObject()
+                .put("status", "ok")
+                .put("expression", expr.uppercase())
+        } else {
+            JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown avatar expression: $expr")
+        }
+    }
+
+    private fun handleSetAvatarPalette(call: LiveFunctionCall): JSONObject {
+        val pal = argString(call, "palette")
+        val applied = pal.isNotBlank() && onSetAvatarPalette(pal)
+        return if (applied) {
+            JSONObject()
+                .put("status", "ok")
+                .put("palette", pal.uppercase())
+        } else {
+            JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown avatar palette: $pal")
+        }
     }
 
     private fun executeHostPhoneTool(call: LiveFunctionCall): JSONObject {

@@ -10,12 +10,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.deskbot.app.AppContainer
-import com.deskbot.app.avatar.AvatarController
+import com.deskbot.app.avatar.AvatarState
+import com.deskbot.app.avatar.engine.AvatarFaceExpression
+import com.deskbot.app.avatar.engine.AvatarResolvedState
+import com.deskbot.app.avatar.engine.CustomPixelPack
+import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.ApiKeyVerifier
 import com.deskbot.app.core.config.AppSettings
 import com.deskbot.app.core.config.AssistantVoice
+import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.core.config.CameraLens
+import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.LiveVoiceModel
 import com.deskbot.app.core.config.PermissionStatus
 import com.deskbot.app.core.config.SettingsRepository
@@ -52,7 +59,8 @@ import kotlinx.coroutines.launch
 
 enum class DeskBotRoute {
     HUD,
-    SETTINGS
+    SETTINGS,
+    STUDIO
 }
 
 data class DeskBotUiState(
@@ -71,7 +79,16 @@ data class DeskBotUiState(
     val voiceLive: VoiceLiveSnapshot = VoiceLiveSnapshot(),
     val showVoiceMissingKeyBanner: Boolean = false,
     val socialState: SocialStateSnapshot = SocialStateSnapshot(),
-    val phoneActionToast: PhoneActionToast? = null
+    val phoneActionToast: PhoneActionToast? = null,
+    val avatarState: AvatarState = AvatarState(),
+    val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
+    val customPixelPack: CustomPixelPack = CustomPixelPack()
+)
+
+private data class Phase5AvatarSlice(
+    val avatarState: AvatarState = AvatarState(),
+    val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
+    val customPack: CustomPixelPack = CustomPixelPack()
 )
 
 private data class Phase3UiSlice(
@@ -97,7 +114,8 @@ class DeskBotViewModel(
     private val socialCompanionEngine: SocialCompanionEngine,
     private val phoneControlGateway: HostPhoneControlGateway,
     val windowBrightnessOverride: StateFlow<Float?>,
-    private val avatarController: AvatarController,
+    private val avatarController: DeskBotAvatarController,
+    private val customPixelPackRepository: CustomPixelPackRepository,
     private val actuatorController: RobotActuatorController,
     private val faceProfileRepository: FaceProfileRepository,
     private val faceRecognitionTracker: FaceRecognitionTracker,
@@ -164,25 +182,42 @@ class DeskBotViewModel(
         )
     }
 
+    private val phase5AvatarFlow = combine(
+        avatarController.avatarState,
+        avatarController.resolvedState,
+        customPixelPackRepository.pack
+    ) { avState, resolved, pack ->
+        Phase5AvatarSlice(avState, resolved, pack)
+    }
+
     val uiState: StateFlow<DeskBotUiState> = combine(
-        coreFlow,
-        _apiKeyDraft,
-        _apiKeyStatus,
-        phase3Flow,
-        phase4VoiceFlow
-    ) { base, draft, keyStatus, phase3, voice ->
-        base.copy(
-            apiKeyDraft = draft,
-            apiKeyStatus = keyStatus,
-            enrolledFaces = phase3.enrolledFaces,
-            customGestures = phase3.customGestures,
-            enrollmentState = phase3.enrollmentState,
-            unknownGesturePrompt = phase3.unknownGesturePrompt,
-            voiceState = voice.voiceState,
-            voiceLive = voice.voiceLive,
-            showVoiceMissingKeyBanner = voice.showMissingKeyBanner,
-            socialState = voice.socialState,
-            phoneActionToast = voice.phoneActionToast
+        combine(
+            coreFlow,
+            _apiKeyDraft,
+            _apiKeyStatus,
+            phase3Flow,
+            phase4VoiceFlow
+        ) { base, draft, keyStatus, phase3, voice ->
+            base.copy(
+                apiKeyDraft = draft,
+                apiKeyStatus = keyStatus,
+                enrolledFaces = phase3.enrolledFaces,
+                customGestures = phase3.customGestures,
+                enrollmentState = phase3.enrollmentState,
+                unknownGesturePrompt = phase3.unknownGesturePrompt,
+                voiceState = voice.voiceState,
+                voiceLive = voice.voiceLive,
+                showVoiceMissingKeyBanner = voice.showMissingKeyBanner,
+                socialState = voice.socialState,
+                phoneActionToast = voice.phoneActionToast
+            )
+        },
+        phase5AvatarFlow
+    ) { partial, avatarSlice ->
+        partial.copy(
+            avatarState = avatarSlice.avatarState,
+            avatarResolved = avatarSlice.avatarResolved,
+            customPixelPack = avatarSlice.customPack
         )
     }.stateIn(
         scope = viewModelScope,
@@ -191,14 +226,22 @@ class DeskBotViewModel(
             settings = settingsRepository.settings.value,
             apiKeyDraft = settingsRepository.getGeminiApiKey(),
             enrolledFaces = faceProfileRepository.profiles.value,
-            customGestures = customGestureRepository.gestures.value
+            customGestures = customGestureRepository.gestures.value,
+            customPixelPack = customPixelPackRepository.pack.value
         )
     )
 
     init {
-        // Forward normalized tracking error into Avatar & Hardware stubs
+        // Forward normalized tracking error into Hardware actuator & update live Phase 5 avatar sensor inputs
         viewModelScope.launch {
-            visionPipeline.results.collect { result ->
+            combine(
+                visionPipeline.results,
+                socialCompanionEngine.state,
+                voiceEngine.state,
+                voiceEngine.liveSnapshot
+            ) { result, social, vState, vLive ->
+                Quad(result, social, vState, vLive)
+            }.collect { (result, social, vState, vLive) ->
                 val telemetry = result.telemetry
                 if (telemetry.hasActiveTarget) {
                     avatarController.updateGazeTarget(telemetry.offsetX, telemetry.offsetY)
@@ -211,6 +254,12 @@ class DeskBotViewModel(
                 } else {
                     avatarController.updateGazeTarget(0f, 0f)
                 }
+                avatarController.updateSensorSnapshot(
+                    visionResult = result,
+                    socialState = social,
+                    voiceState = vState,
+                    voiceLive = vLive
+                )
             }
         }
 
@@ -300,13 +349,45 @@ class DeskBotViewModel(
         settingsRepository.setPreferredCameraLens(nextLens)
     }
 
+    fun cycleDisplayMode() {
+        val next = settingsRepository.settings.value.displayMode.next()
+        settingsRepository.setDisplayMode(next)
+    }
+
+    fun setDisplayMode(mode: DisplayMode) {
+        settingsRepository.setDisplayMode(mode)
+    }
+
+    fun setAvatarPalette(palette: AvatarPalette) {
+        settingsRepository.setAvatarPalette(palette)
+    }
+
+    fun setRetroPixelGridEffect(enabled: Boolean) {
+        settingsRepository.setRetroPixelGridEffect(enabled)
+    }
+
     fun togglePreviewVisibility() {
-        val next = !settingsRepository.settings.value.showCameraOverlay
-        settingsRepository.setShowCameraOverlay(next)
+        cycleDisplayMode()
     }
 
     fun setShowCameraOverlay(enabled: Boolean) {
         settingsRepository.setShowCameraOverlay(enabled)
+    }
+
+    fun stepAvatarAnimationFrame(nowMs: Long) {
+        avatarController.stepAnimationFrame(nowMs)
+    }
+
+    fun saveCustomPixelPack(pack: CustomPixelPack) {
+        customPixelPackRepository.savePack(pack)
+    }
+
+    fun resetCustomPixelPack() {
+        customPixelPackRepository.resetToDefault()
+    }
+
+    fun setStudioPreviewExpression(expression: AvatarFaceExpression?) {
+        avatarController.setStudioPreviewExpression(expression)
     }
 
     fun setShowMotorTelemetry(enabled: Boolean) {
@@ -492,7 +573,8 @@ class DeskBotViewModel(
                 socialCompanionEngine = container.socialCompanionEngine,
                 phoneControlGateway = container.localPhoneController,
                 windowBrightnessOverride = container.windowBrightnessOverride,
-                avatarController = container.avatarController,
+                avatarController = container.deskBotAvatarController,
+                customPixelPackRepository = container.customPixelPackRepository,
                 actuatorController = container.actuatorController,
                 faceProfileRepository = container.faceProfileRepository,
                 faceRecognitionTracker = container.faceRecognitionTracker,
@@ -501,4 +583,6 @@ class DeskBotViewModel(
             ) as T
         }
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

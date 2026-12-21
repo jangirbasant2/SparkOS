@@ -11,6 +11,87 @@ enum class CameraLens(val displayLabel: String) {
 }
 
 /**
+ * Primary display modes introduced in Phase 5:
+ * - AVATAR: Default full-screen OLED black pixel-art face (camera tracks in background).
+ * - AVATAR_PIP: Pixel-art face with a draggable corner mini camera window.
+ * - CAMERA_DEBUG: Full-screen camera preview + tracking boxes, skeletons, and motor HUD.
+ */
+enum class DisplayMode(val displayLabel: String, val shortLabel: String) {
+    AVATAR("Pixel Face (Default)", "FACE"),
+    AVATAR_PIP("Pixel Face + Mini Camera", "PIP"),
+    CAMERA_DEBUG("Full Camera & Debug HUD", "CAM");
+
+    fun next(): DisplayMode = when (this) {
+        AVATAR -> AVATAR_PIP
+        AVATAR_PIP -> CAMERA_DEBUG
+        CAMERA_DEBUG -> AVATAR
+    }
+}
+
+/**
+ * Color themes selectable for DeskBot's pixel-art companion face (Phase 5).
+ */
+enum class AvatarPalette(
+    val displayLabel: String,
+    val primaryArgb: Long,
+    val secondaryArgb: Long,
+    val accentArgb: Long,
+    val blushArgb: Long
+) {
+    NEON_LIME(
+        displayLabel = "Neon Lime",
+        primaryArgb = 0xFFB8FF00,
+        secondaryArgb = 0xFFFFFFFF,
+        accentArgb = 0xFF7ACC00,
+        blushArgb = 0xFFFF5F7E
+    ),
+    CYBER_CYAN(
+        displayLabel = "Cyber Cyan",
+        primaryArgb = 0xFF00F0FF,
+        secondaryArgb = 0xFFFFFFFF,
+        accentArgb = 0xFF009EC4,
+        blushArgb = 0xFFFF6CA8
+    ),
+    PURE_WHITE(
+        displayLabel = "Pure White",
+        primaryArgb = 0xFFFFFFFF,
+        secondaryArgb = 0xFFD0D8DC,
+        accentArgb = 0xFF8C9AA1,
+        blushArgb = 0xFFFF7A90
+    ),
+    RETRO_AMBER(
+        displayLabel = "Retro Amber",
+        primaryArgb = 0xFFFFB000,
+        secondaryArgb = 0xFFFFF4D2,
+        accentArgb = 0xFFC77800,
+        blushArgb = 0xFFFF5B4F
+    ),
+    ARCADE_PINK(
+        displayLabel = "Arcade Pink",
+        primaryArgb = 0xFFFF4FD8,
+        secondaryArgb = 0xFFFFFFFF,
+        accentArgb = 0xFFB324A8,
+        blushArgb = 0xFFFF85E0
+    );
+
+    companion object {
+        fun fromNameOrAlias(raw: String): AvatarPalette? {
+            val norm = raw.trim().uppercase()
+                .replace("-", "_")
+                .replace(" ", "_")
+            return when {
+                norm in setOf("NEON_LIME", "LIME", "GREEN", "DEFAULT") -> NEON_LIME
+                norm in setOf("CYBER_CYAN", "CYAN", "BLUE", "AQUA") -> CYBER_CYAN
+                norm in setOf("PURE_WHITE", "WHITE", "MONO") -> PURE_WHITE
+                norm in setOf("RETRO_AMBER", "AMBER", "ORANGE", "GOLD") -> RETRO_AMBER
+                norm in setOf("ARCADE_PINK", "PINK", "MAGENTA", "PURPLE") -> ARCADE_PINK
+                else -> entries.firstOrNull { it.name == norm }
+            }
+        }
+    }
+}
+
+/**
  * Gemini Live WebSocket models configurable in Settings.
  */
 enum class LiveVoiceModel(val modelId: String, val displayLabel: String) {
@@ -47,7 +128,10 @@ enum class SocialProactivityMode(
  * Immutable snapshot of user-configurable DeskBot settings.
  */
 data class AppSettings(
-    val showCameraOverlay: Boolean = true,
+    val displayMode: DisplayMode = DisplayMode.AVATAR,
+    val avatarPalette: AvatarPalette = AvatarPalette.NEON_LIME,
+    val retroPixelGridEffect: Boolean = true,
+    val showCameraOverlay: Boolean = false,
     val showMotorTelemetry: Boolean = true,
     val showFaceContours: Boolean = true,
     val enableHandTracking: Boolean = true,

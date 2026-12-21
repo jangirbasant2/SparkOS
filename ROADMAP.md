@@ -15,7 +15,7 @@ To allow each phase to drop in without refactoring earlier phases, the codebase 
 | `voice` | **Phase 3–4.5** | Bidirectional Gemini Live WebSocket client (`voice/live`), low-latency 30ms capture / `PERFORMANCE_MODE_LOW_LATENCY` 24 kHz playback (`voice/audio`), tuned `v1beta` VAD + context compression, and tool dispatch (`voice/bridge`). |
 | `social` | **Phase 4.5** | Human-like proactive companion etiquette engine (`SocialCompanionEngine`): presence/absence (`PRESENT -> BRIEF_ABSENCE -> ABSENT_CALLED -> AWAY_QUIET -> SUDDEN_APPEARANCE`), empathetic emotion check-ins, and ignore back-off guardrails. |
 | `devicecontrol` | **Phase 4.5** | Strictly local Android host phone control (`LocalPhoneController` + opt-in `DeskBotAccessibilityService`) for battery/time/volume telemetry, media keys, torch, brightness, app launch, alarms/timers, and global navigation. |
-| `avatar` | **Phase 5** (stub in Phase 1) | Custom pixel-art animated companion face (`AvatarRenderer`) driven by real-time face tracking gaze (`offsetX`/`offsetY`), emotion state, and speech cadence. |
+| `avatar` | **Phase 5** (Completed) | 64×36 integer-scaled pixel-art companion face (`PixelFaceCanvas`, `DeskBotAvatarController`), spring gaze tracking, 5-bucket voice lip-sync, 11 expression states, auto-fading chrome, and interactive 16×16 Pixel Face Studio. |
 | `smarthome` | **Phase 6** (stub in Phase 1) | Local Wi-Fi / mobile hotspot LAN device discovery & control (`SmartHomeController`), starting with room smart lighting. |
 | `hardware` | **Phase 10–12** (stub in Phase 1) | Physical robot actuator bridge (`RobotActuatorController`) over USB-OTG, Wi-Fi, or Bluetooth to a Raspberry Pi 3B / microcontroller for pan-tilt servos, wheel drive, and Type-C dock alignment. |
 
@@ -54,12 +54,14 @@ To allow each phase to drop in without refactoring earlier phases, the codebase 
 - **Social Companion Engine (`social`):** `PRESENT -> BRIEF_ABSENCE (0..4.5s) -> ABSENT_CALLED -> AWAY_QUIET -> RETURN_EVENT / SUDDEN_APPEARANCE` (weighted `CompanionMood`), empathetic emotion check-ins (`ANGRY`/`SAD`/`HAPPY` with validation-first prompt rules & 3-min per-emotion cooldown), unprompted check-ins with 15s ignore back-off, global 75s / presence 20s cooldowns, and `OFF`/`CHILL`/`FRIEND`/`LIVELY` proactivity modes.
 - **Host-Only Local Phone Control (`devicecontrol`):** Registered 8 local Gemini Live function tools (`get_phone_status`, `control_volume`, `control_media`, `toggle_flashlight`, `set_screen_brightness`, `open_installed_app`, `set_timer_or_alarm`, `phone_navigate` via opt-in `DeskBotAccessibilityService`) with 2.5s transparent lime-green action toasts.
 
-### Phase 5 — Custom Pixel-Art Animated Assistant Face
-- Implement `avatar` with a crisp, frame-synchronized pixel-art face renderer on Compose `Canvas`.
-- Eyes track the user's real-time `offsetX`/`offsetY`; expressions mirror `AvatarEmotion` and `voice` speaking amplitude.
-- Default the main screen to the pixel-art face instead of the live camera feed, while retaining the Settings toggle to inspect the debug camera HUD anytime.
+### Phase 5 — Animated Pixel-Art Companion Face & Pixel Art Studio *(Completed)*
+- **Always-Live Background Vision:** Default display mode switched to `AVATAR` (pure OLED `#000000` pixel-art face) with the single `CameraPreviewHost` cleanly preserved behind the avatar so `ImageAnalysis`, face tracking (`offsetX`/`offsetY`), gestures, and `SocialCompanionEngine` keep running smoothly at full frame rate without preview flashes or teardowns.
+- **64×36 Integer-Scaled Pixel Engine (`avatar/engine`):** Sharp integer-cell Compose `Canvas` renderer (`NEON_LIME`, `CYBER_CYAN`, `PURE_WHITE`, `RETRO_AMBER`, `ARCADE_PINK` palettes + retro LED pixel-grid glow toggle) supporting spring-smoothed gaze eye/pupil tracking, randomized blinking with double-blinks, breathing bob, side-to-side searching glance -> floating `Zzz` sleep after 20s away, 400ms sudden-pop-in startle jump, 11 distinct expression/gesture states (`HEART`, `SPARKLE`, `CROSS`, `HAPPY`, `EMPATHETIC`, `PLAYFUL`, `SURPRISED`, `FOCUSED`, `LISTENING`, `SLEEPY`, `IDLE`), mic-synced bottom equalizer bars, and 5-level 24 kHz TTS lip-sync.
+- **3 Display Modes & Auto-Fading Chrome:** Switch seamlessly between `AVATAR` (Default), `AVATAR_PIP` (draggable corner mini camera with tracking overlay), and `CAMERA_DEBUG` (classic full camera HUD); controls auto-fade after 5 seconds of inactivity in avatar modes and reveal on tap.
+- **Gemini Live Avatar Tools (`voice/bridge`):** Added `set_avatar_expression` and `set_avatar_palette` alongside `set_camera_preview_visible`.
+- **Built-In Pixel Face Studio (`ui/studio`, `avatar/studio`):** Interactive 16×16 tap/drag pixel editor (Left Eye, Right Eye, Mouth, L/R Symmetry toggle, multi-color brush, JSON custom pack persistence, external `pixel_packs/` PNG loader readiness, and live 64×36 Expression Tester) plus `PIXEL_ART_GUIDE.md`.
 
-### Phase 6 — Local Wi-Fi / Hotspot Smart Device Control
+### Phase 6 — Local Wi-Fi / Hotspot Smart Device Control *(Up Next)*
 - Implement `smarthome` for zero-cloud LAN/hotspot control (mDNS/SSDP discovery + HTTP/UDP/MQTT local drivers).
 - Start with room smart light control (power toggle, brightness, color temperature) triggered by voice commands or recognized hand gestures (e.g., `OK` / `CROSS`).
 

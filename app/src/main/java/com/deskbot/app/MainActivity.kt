@@ -22,6 +22,7 @@ import com.deskbot.app.ui.DeskBotRoute
 import com.deskbot.app.ui.DeskBotViewModel
 import com.deskbot.app.ui.hud.MainHudScreen
 import com.deskbot.app.ui.settings.SettingsScreen
+import com.deskbot.app.ui.studio.PixelStudioScreen
 import com.deskbot.app.ui.theme.DeskBotTheme
 
 class MainActivity : ComponentActivity() {
@@ -65,8 +66,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            BackHandler(enabled = uiState.route == DeskBotRoute.SETTINGS) {
-                viewModel.navigateTo(DeskBotRoute.HUD)
+            BackHandler(enabled = uiState.route != DeskBotRoute.HUD) {
+                when (uiState.route) {
+                    DeskBotRoute.STUDIO -> viewModel.navigateTo(DeskBotRoute.SETTINGS)
+                    DeskBotRoute.SETTINGS -> viewModel.navigateTo(DeskBotRoute.HUD)
+                    DeskBotRoute.HUD -> Unit
+                }
             }
 
             DeskBotTheme {
@@ -76,7 +81,9 @@ class MainActivity : ComponentActivity() {
                         onBindVision = viewModel::bindVision,
                         onUpdatePreviewSurface = viewModel::updatePreviewSurface,
                         onSwitchCamera = viewModel::toggleCameraLens,
-                        onTogglePreview = viewModel::togglePreviewVisibility,
+                        onTogglePreview = viewModel::cycleDisplayMode,
+                        onStepAvatarFrame = viewModel::stepAvatarAnimationFrame,
+                        onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO) },
                         onToggleLiveVoice = { viewModel.onToggleLiveVoice(::requestMicrophonePermission) },
                         onToggleVoiceMute = viewModel::toggleVoiceMute,
                         onDismissVoiceBanner = viewModel::dismissVoiceBanner,
@@ -92,6 +99,10 @@ class MainActivity : ComponentActivity() {
                     DeskBotRoute.SETTINGS -> SettingsScreen(
                         uiState = uiState,
                         onBack = { viewModel.navigateTo(DeskBotRoute.HUD) },
+                        onSelectDisplayMode = viewModel::setDisplayMode,
+                        onSelectAvatarPalette = viewModel::setAvatarPalette,
+                        onToggleRetroPixelGrid = viewModel::setRetroPixelGridEffect,
+                        onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO) },
                         onToggleCameraOverlay = viewModel::setShowCameraOverlay,
                         onToggleMotorTelemetry = viewModel::setShowMotorTelemetry,
                         onToggleFaceContours = viewModel::setShowFaceContours,
@@ -121,6 +132,17 @@ class MainActivity : ComponentActivity() {
                         onRequestMicPermission = ::requestMicrophonePermission,
                         onOpenAppSettings = ::openAppSystemSettings,
                         onRefreshPermissions = { viewModel.refreshPermissions(this) }
+                    )
+
+                    DeskBotRoute.STUDIO -> PixelStudioScreen(
+                        savedPack = uiState.customPixelPack,
+                        palette = uiState.settings.avatarPalette,
+                        retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        blinkProgress = uiState.avatarState.blinkProgress,
+                        onFrameTick = viewModel::stepAvatarAnimationFrame,
+                        onSavePack = viewModel::saveCustomPixelPack,
+                        onResetPack = viewModel::resetCustomPixelPack,
+                        onBack = { viewModel.navigateTo(DeskBotRoute.SETTINGS) }
                     )
                 }
             }

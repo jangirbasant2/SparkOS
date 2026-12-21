@@ -1,11 +1,17 @@
 package com.deskbot.app.ui.hud
 
+import android.os.SystemClock
 import android.view.ViewGroup
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -23,17 +30,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +58,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,12 +71,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.deskbot.app.avatar.engine.PixelFaceCanvas
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.CameraLens
+import com.deskbot.app.core.config.DisplayMode
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import com.deskbot.app.devicecontrol.PhoneActionToast
 import com.deskbot.app.social.SocialStateSnapshot
 import com.deskbot.app.ui.DeskBotUiState
@@ -90,6 +108,8 @@ fun MainHudScreen(
     onUpdatePreviewSurface: (PreviewView?) -> Unit,
     onSwitchCamera: () -> Unit,
     onTogglePreview: () -> Unit,
+    onStepAvatarFrame: (Long) -> Unit,
+    onOpenPixelStudio: () -> Unit,
     onToggleLiveVoice: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onDismissVoiceBanner: () -> Unit,
@@ -108,6 +128,29 @@ fun MainHudScreen(
     var pendingTeachSignature by remember { mutableStateOf<GestureFeatureVector?>(null) }
     var teachGestureNameDraft by remember { mutableStateOf("") }
 
+    val displayMode = uiState.settings.displayMode
+    var lastTouchUptimeMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    var chromeAutoVisible by remember { mutableStateOf(true) }
+    var pipOffsetX by remember { mutableFloatStateOf(16f) }
+    var pipOffsetY by remember { mutableFloatStateOf(96f) }
+
+    val forceKeepChrome = displayMode == DisplayMode.CAMERA_DEBUG ||
+        uiState.enrollmentState.isActive ||
+        uiState.showVoiceMissingKeyBanner ||
+        uiState.voiceLive.errorMessage != null ||
+        showEnrollDialog ||
+        pendingTeachSignature != null
+
+    LaunchedEffect(lastTouchUptimeMs, forceKeepChrome, displayMode) {
+        chromeAutoVisible = true
+        if (!forceKeepChrome) {
+            delay(5_000L)
+            chromeAutoVisible = false
+        }
+    }
+
+    val chromeVisible = chromeAutoVisible || forceKeepChrome
+
     LaunchedEffect(uiState.permissions.cameraGranted, lifecycleOwner) {
         if (uiState.permissions.cameraGranted) {
             onBindVision(lifecycleOwner)
@@ -118,6 +161,15 @@ fun MainHudScreen(
         modifier = modifier
             .fillMaxSize()
             .background(DeskBotColors.BlackVoid)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastTouchUptimeMs = SystemClock.uptimeMillis()
+                        chromeAutoVisible = true
+                    }
+                }
+            }
     ) {
         if (!uiState.permissions.cameraGranted) {
             CameraPermissionGate(
@@ -125,57 +177,106 @@ fun MainHudScreen(
                 onOpenAppSettings = onOpenAppSettings
             )
         } else {
-            if (uiState.settings.showCameraOverlay) {
+            // Single always-mounted CameraPreviewHost keeps TextureView & ImageAnalysis streaming at >=15 FPS
+            // across AVATAR (hidden behind opaque OLED PixelFaceCanvas), AVATAR_PIP, and CAMERA_DEBUG.
+            val cameraHostModifier = when (displayMode) {
+                DisplayMode.CAMERA_DEBUG -> Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                DisplayMode.AVATAR -> Modifier
+                    .fillMaxSize()
+                    .zIndex(0f)
+                DisplayMode.AVATAR_PIP -> Modifier
+                    .align(Alignment.TopEnd)
+                    .safeDrawingPadding()
+                    .padding(top = 12.dp, end = 86.dp)
+                    .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
+                    .size(width = 208.dp, height = 117.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.5.dp, Color(uiState.settings.avatarPalette.primaryArgb), RoundedCornerShape(12.dp))
+                    .zIndex(2f)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            pipOffsetX += dragAmount.x
+                            pipOffsetY += dragAmount.y
+                        }
+                    }
+            }
+
+            Box(modifier = cameraHostModifier) {
                 CameraPreviewHost(
                     onPreviewReady = onUpdatePreviewSurface,
                     onPreviewDisposed = { onUpdatePreviewSurface(null) }
                 )
-                TrackingOverlay(
-                    visionResult = uiState.visionResult,
-                    showFaceContours = uiState.settings.showFaceContours,
-                    enableHandTracking = uiState.settings.enableHandTracking
-                )
-            } else {
-                StandbyTrackingScreen(
-                    telemetry = uiState.visionResult.telemetry,
-                    showMotorTelemetry = uiState.settings.showMotorTelemetry
-                )
+                if (displayMode != DisplayMode.AVATAR) {
+                    TrackingOverlay(
+                        visionResult = uiState.visionResult,
+                        showFaceContours = uiState.settings.showFaceContours,
+                        enableHandTracking = uiState.settings.enableHandTracking
+                    )
+                }
+            }
+
+            if (displayMode == DisplayMode.AVATAR || displayMode == DisplayMode.AVATAR_PIP) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .zIndex(if (displayMode == DisplayMode.AVATAR) 1f else 0f)
+                ) {
+                    PixelFaceCanvas(
+                        resolvedState = uiState.avatarResolved,
+                        blinkProgress = uiState.avatarState.blinkProgress,
+                        palette = uiState.settings.avatarPalette,
+                        retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        customPack = uiState.customPixelPack,
+                        onFrameTick = onStepAvatarFrame
+                    )
+                }
             }
         }
 
         // Top-left status badge + Phase 2–3 expression, identity, gesture & hand readout bar
-        Column(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(450)),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .safeDrawingPadding()
                 .padding(14.dp)
+                .zIndex(3f)
         ) {
-            HudTopStatusBar(
-                lens = uiState.settings.preferredCameraLens,
-                pipelineState = uiState.pipelineState,
-                telemetry = uiState.visionResult.telemetry,
-                hasApiKey = uiState.settings.hasGeminiApiKey,
-                apiKeyStatus = uiState.apiKeyStatus
-            )
-            if (uiState.permissions.cameraGranted) {
-                Phase2StatusBar(
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                HudTopStatusBar(
+                    lens = uiState.settings.preferredCameraLens,
+                    pipelineState = uiState.pipelineState,
                     telemetry = uiState.visionResult.telemetry,
-                    socialState = uiState.socialState,
-                    voiceLive = uiState.voiceLive,
-                    voiceState = uiState.voiceState,
-                    handTrackingEnabled = uiState.settings.enableHandTracking,
-                    showLatencyTelemetry = uiState.settings.showMotorTelemetry
+                    hasApiKey = uiState.settings.hasGeminiApiKey,
+                    apiKeyStatus = uiState.apiKeyStatus
                 )
-            }
-            uiState.visionResult.telemetry.activeGesture?.let { gesture ->
-                ActiveGestureBadge(gesture = gesture)
-            }
-            if (uiState.voiceState != VoiceState.OFFLINE) {
-                VoiceStatusPulsePill(
-                    voiceState = uiState.voiceState,
-                    voiceLive = uiState.voiceLive
-                )
+                if (uiState.permissions.cameraGranted && displayMode == DisplayMode.CAMERA_DEBUG) {
+                    Phase2StatusBar(
+                        telemetry = uiState.visionResult.telemetry,
+                        socialState = uiState.socialState,
+                        voiceLive = uiState.voiceLive,
+                        voiceState = uiState.voiceState,
+                        handTrackingEnabled = uiState.settings.enableHandTracking,
+                        showLatencyTelemetry = uiState.settings.showMotorTelemetry
+                    )
+                }
+                uiState.visionResult.telemetry.activeGesture?.let { gesture ->
+                    ActiveGestureBadge(gesture = gesture)
+                }
+                if (uiState.voiceState != VoiceState.OFFLINE) {
+                    VoiceStatusPulsePill(
+                        voiceState = uiState.voiceState,
+                        voiceLive = uiState.voiceLive
+                    )
+                }
             }
         }
 
@@ -190,6 +291,7 @@ fun MainHudScreen(
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
                     .padding(top = 14.dp)
+                    .zIndex(4f)
             )
         } else if (actionToast != null) {
             PhoneActionToastPill(
@@ -198,6 +300,7 @@ fun MainHudScreen(
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
                     .padding(top = 14.dp)
+                    .zIndex(4f)
             )
         }
 
@@ -210,6 +313,7 @@ fun MainHudScreen(
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
                     .padding(top = 70.dp, start = 20.dp, end = 90.dp)
+                    .zIndex(4f)
             )
         }
 
@@ -232,6 +336,7 @@ fun MainHudScreen(
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
                     .padding(top = 18.dp, start = 20.dp, end = 90.dp)
+                    .zIndex(4f)
             )
         }
 
@@ -247,7 +352,7 @@ fun MainHudScreen(
             null
         }
         val showTelemetryBox = uiState.permissions.cameraGranted &&
-            uiState.settings.showCameraOverlay &&
+            displayMode == DisplayMode.CAMERA_DEBUG &&
             uiState.settings.showMotorTelemetry
         val hasCaptions = uiState.settings.showLiveVoiceCaptions &&
             (uiState.voiceLive.userCaption.isNotBlank() || uiState.voiceLive.assistantCaption.isNotBlank())
@@ -263,6 +368,7 @@ fun MainHudScreen(
                     end = 82.dp,
                     bottom = 14.dp
                 )
+                .zIndex(3f)
         ) {
             if (hasCaptions) {
                 LiveVoiceCaptionBar(
@@ -291,31 +397,40 @@ fun MainHudScreen(
                     .align(Alignment.BottomStart)
                     .safeDrawingPadding()
                     .padding(14.dp)
+                    .zIndex(3f)
             )
         }
 
-        // Non-intrusive floating robotics controls along the right edge
-        FloatingControlRail(
-            showPreview = uiState.settings.showCameraOverlay,
-            activeLens = uiState.settings.preferredCameraLens,
-            cameraReady = uiState.permissions.cameraGranted,
-            isEnrolling = uiState.enrollmentState.isActive,
-            voiceState = uiState.voiceState,
-            isVoiceMuted = uiState.voiceLive.isMuted,
-            onToggleLiveVoice = onToggleLiveVoice,
-            onToggleVoiceMute = onToggleVoiceMute,
-            onOpenSettings = onOpenSettings,
-            onSwitchCamera = onSwitchCamera,
-            onTogglePreview = onTogglePreview,
-            onStartEnrollClick = {
-                enrollNameDraft = ""
-                showEnrollDialog = true
-            },
+        // Non-intrusive floating robotics controls along the right edge (auto-fades in AVATAR modes)
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(450)),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .safeDrawingPadding()
                 .padding(end = 14.dp)
-        )
+                .zIndex(3f)
+        ) {
+            FloatingControlRail(
+                displayMode = displayMode,
+                activeLens = uiState.settings.preferredCameraLens,
+                cameraReady = uiState.permissions.cameraGranted,
+                isEnrolling = uiState.enrollmentState.isActive,
+                voiceState = uiState.voiceState,
+                isVoiceMuted = uiState.voiceLive.isMuted,
+                onToggleLiveVoice = onToggleLiveVoice,
+                onToggleVoiceMute = onToggleVoiceMute,
+                onOpenSettings = onOpenSettings,
+                onOpenPixelStudio = onOpenPixelStudio,
+                onSwitchCamera = onSwitchCamera,
+                onCycleDisplayMode = onTogglePreview,
+                onStartEnrollClick = {
+                    enrollNameDraft = ""
+                    showEnrollDialog = true
+                }
+            )
+        }
     }
 
     if (showEnrollDialog) {
@@ -496,7 +611,7 @@ private fun HudTopStatusBar(
                 .background(statusDotColor)
         )
         Text(
-            text = "DESKBOT PH.4.5",
+            text = "DESKBOT PH.5",
             style = MaterialTheme.typography.labelMedium,
             color = DeskBotColors.TextPrimary
         )
@@ -913,7 +1028,7 @@ private fun AxisGaugeRow(
 
 @Composable
 private fun FloatingControlRail(
-    showPreview: Boolean,
+    displayMode: DisplayMode,
     activeLens: CameraLens,
     cameraReady: Boolean,
     isEnrolling: Boolean,
@@ -922,8 +1037,9 @@ private fun FloatingControlRail(
     onToggleLiveVoice: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPixelStudio: () -> Unit,
     onSwitchCamera: () -> Unit,
-    onTogglePreview: () -> Unit,
+    onCycleDisplayMode: () -> Unit,
     onStartEnrollClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -958,6 +1074,12 @@ private fun FloatingControlRail(
             onClick = onOpenSettings
         )
         HudRailButton(
+            icon = Icons.Filled.Brush,
+            label = "STUDIO",
+            highlighted = false,
+            onClick = onOpenPixelStudio
+        )
+        HudRailButton(
             icon = Icons.Filled.Cameraswitch,
             label = activeLens.displayLabel,
             highlighted = false,
@@ -971,12 +1093,17 @@ private fun FloatingControlRail(
             enabled = cameraReady,
             onClick = onStartEnrollClick
         )
+        val modeIcon = when (displayMode) {
+            DisplayMode.AVATAR -> Icons.Filled.Face
+            DisplayMode.AVATAR_PIP -> Icons.Filled.PictureInPictureAlt
+            DisplayMode.CAMERA_DEBUG -> Icons.Filled.Videocam
+        }
         HudRailButton(
-            icon = if (showPreview) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-            label = if (showPreview) "VIEW" else "HIDE",
-            highlighted = !showPreview,
+            icon = modeIcon,
+            label = displayMode.shortLabel,
+            highlighted = displayMode != DisplayMode.CAMERA_DEBUG,
             enabled = cameraReady,
-            onClick = onTogglePreview
+            onClick = onCycleDisplayMode
         )
     }
 }

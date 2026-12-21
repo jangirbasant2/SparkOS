@@ -139,7 +139,7 @@ object GeminiLiveProtocol {
                     .put("name", "set_camera_preview_visible")
                     .put(
                         "description",
-                        "Show or hide DeskBot's live camera preview overlay (true = camera HUD visible, false = clean dark standby screen)."
+                        "Show or hide DeskBot's live camera preview overlay (true = full Camera Debug HUD, false = Pixel-Art Companion Face)."
                     )
                     .put(
                         "parameters",
@@ -151,10 +151,56 @@ object GeminiLiveProtocol {
                                     "visible",
                                     JSONObject()
                                         .put("type", "BOOLEAN")
-                                        .put("description", "True to show the camera preview, false to hide it")
+                                        .put("description", "True to show the camera preview, false to switch back to the pixel-art face")
                                 )
                             )
                             .put("required", JSONArray().put("visible"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_avatar_expression")
+                    .put(
+                        "description",
+                        "Set DeskBot's animated pixel-art facial expression temporarily (HAPPY, EMPATHETIC, SURPRISED, PLAYFUL, FOCUSED, SLEEPY, HEART, SPARKLE, CROSS, IDLE)."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject().put(
+                                    "expression",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Expression name such as HAPPY, SURPRISED, PLAYFUL, HEART, SPARKLE, SLEEPY, IDLE")
+                                )
+                            )
+                            .put("required", JSONArray().put("expression"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_avatar_palette")
+                    .put(
+                        "description",
+                        "Change DeskBot's pixel-art face color palette (NEON_LIME, CYBER_CYAN, PURE_WHITE, RETRO_AMBER, ARCADE_PINK)."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject().put(
+                                    "palette",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Palette name: NEON_LIME, CYBER_CYAN, PURE_WHITE, RETRO_AMBER, or ARCADE_PINK")
+                                )
+                            )
+                            .put("required", JSONArray().put("palette"))
                     )
             )
             .put(
