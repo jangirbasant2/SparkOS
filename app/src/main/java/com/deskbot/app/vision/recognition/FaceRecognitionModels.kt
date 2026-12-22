@@ -18,6 +18,9 @@ data class RecognizedFace(
     val confidence: Float = 0f,
     val isKnown: Boolean = false
 ) {
+    val isOwnerBasant: Boolean
+        get() = isKnown && name.equals("Basant", ignoreCase = true)
+
     val displayLabel: String
         get() = when {
             isKnown && !name.isNullOrBlank() -> name.uppercase()

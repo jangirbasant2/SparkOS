@@ -20,7 +20,9 @@ import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_HIGHLIGHT
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PRIMARY
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_PUPIL
 import com.deskbot.app.avatar.engine.PixelStamp16x16.Companion.CELL_SHADED_LENS
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.AvatarPalette
+import com.deskbot.app.core.config.ResolvedAccentTheme
 import com.deskbot.app.vision.gestures.FingerGunTarget
 import kotlin.math.PI
 import kotlin.math.floor
@@ -43,6 +45,7 @@ fun PixelFaceCanvas(
     palette: AvatarPalette,
     retroPixelGridEffect: Boolean,
     customPack: CustomPixelPack,
+    accentTheme: ResolvedAccentTheme = AccentColorUtils.fromPalette(palette),
     overrideCustomPackPreview: Boolean = false,
     onFrameTick: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -66,10 +69,10 @@ fun PixelFaceCanvas(
         }
     }
 
-    val primaryColor = Color(palette.primaryArgb)
-    val secondaryColor = Color(palette.secondaryArgb)
-    val accentColor = Color(palette.accentArgb)
-    val blushColor = Color(palette.blushArgb)
+    val primaryColor = Color(accentTheme.primaryArgb)
+    val secondaryColor = Color(accentTheme.secondaryArgb)
+    val accentColor = Color(accentTheme.accentArgb)
+    val blushColor = Color(accentTheme.blushArgb)
     val sunglassesTint = Color(0xFF1A241A)
     val batteryAlertColor = Color(0xFFFF4D5A)
     val glowColor = primaryColor.copy(alpha = 0.22f)

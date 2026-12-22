@@ -14,6 +14,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.deskbot.app.AppContainer
 import com.deskbot.app.avatar.AvatarState
+import com.deskbot.app.avatar.draw.EraseDrawingMode
+import com.deskbot.app.avatar.draw.SparkDrawingEngine
+import com.deskbot.app.avatar.draw.SparkDrawingState
 import com.deskbot.app.avatar.engine.AvatarExpressionSpec
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarResolvedState
@@ -26,6 +29,7 @@ import com.deskbot.app.avatar.room.RoomAgentSnapshot
 import com.deskbot.app.avatar.room.SparkRoomController
 import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.ApiKeyVerifier
 import com.deskbot.app.core.config.AppSettings
@@ -36,8 +40,10 @@ import com.deskbot.app.core.config.CameraLens
 import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.LiveVoiceModel
 import com.deskbot.app.core.config.PermissionStatus
+import com.deskbot.app.core.config.ResolvedAccentTheme
 import com.deskbot.app.core.config.RoomIdleAutoEnterOption
 import com.deskbot.app.core.config.SettingsRepository
+import com.deskbot.app.web.WebAnalysisResult
 import com.deskbot.app.core.config.SocialProactivityMode
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.devicecontrol.PhoneActionToast
@@ -102,10 +108,14 @@ data class DeskBotUiState(
     val phoneActionToast: PhoneActionToast? = null,
     val avatarState: AvatarState = AvatarState(),
     val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
+    val activeAccentTheme: ResolvedAccentTheme = ResolvedAccentTheme(),
     val customPixelPack: CustomPixelPack = CustomPixelPack(),
     val memorySnapshot: SparkMemoryUiSnapshot = SparkMemoryUiSnapshot(),
     val roomSnapshot: RoomAgentSnapshot = RoomAgentSnapshot(),
     val notebookUiState: MemoryNotebookUiState = MemoryNotebookUiState(),
+    val drawingState: SparkDrawingState = SparkDrawingState(),
+    val webAnalyzeStatus: String? = null,
+    val lastWebSummaryMessage: String? = null,
     val isMinimized: Boolean = false,
     val studioOpenInFreeMix: Boolean = false
 )
@@ -117,6 +127,9 @@ private data class Phase5AvatarSlice(
     val memorySnapshot: SparkMemoryUiSnapshot = SparkMemoryUiSnapshot(),
     val roomSnapshot: RoomAgentSnapshot = RoomAgentSnapshot(),
     val notebookUiState: MemoryNotebookUiState = MemoryNotebookUiState(),
+    val drawingState: SparkDrawingState = SparkDrawingState(),
+    val webAnalyzeStatus: String? = null,
+    val lastWebSummaryMessage: String? = null,
     val extraFlags: Pair<Boolean, Boolean> = false to false
 )
 
@@ -154,6 +167,9 @@ class DeskBotViewModel(
     private val retroSfxPlayer: RetroSoundEffectPlayer,
     private val memoryManager: SparkMemoryManager,
     private val roomController: SparkRoomController,
+    private val drawingEngine: SparkDrawingEngine,
+    private val webAnalyzeStatusFlow: StateFlow<String?>,
+    private val onAnalyzeAndShareWebsite: suspend (String, String) -> WebAnalysisResult?,
     private val isMinimizedFlow: StateFlow<Boolean>,
     val windowMinimizeRequests: SharedFlow<Boolean>,
     private val onMinimizeApp: () -> Boolean,
@@ -169,6 +185,9 @@ class DeskBotViewModel(
     private val _showOverlayPermissionBanner = MutableStateFlow(false)
     private val _phoneActionToast = MutableStateFlow<PhoneActionToast?>(null)
     private val _studioOpenInFreeMix = MutableStateFlow(false)
+    private val _lastWebSummaryMessage = MutableStateFlow<String?>(null)
+
+    private var webSummaryDismissJob: Job? = null
 
     private var unknownPromptDismissJob: Job? = null
     private var enrollmentAckJob: Job? = null
@@ -235,8 +254,14 @@ class DeskBotViewModel(
         ) { memSnap, roomSnap, notebookSnap ->
             Triple(memSnap, roomSnap, notebookSnap)
         },
-        combine(_showOverlayPermissionBanner, isMinimizedFlow, _studioOpenInFreeMix) { ov, min, free ->
-            Triple(ov, min, free)
+        combine(
+            drawingEngine.state,
+            webAnalyzeStatusFlow,
+            _lastWebSummaryMessage,
+            _showOverlayPermissionBanner,
+            combine(isMinimizedFlow, _studioOpenInFreeMix) { min, free -> min to free }
+        ) { drawSnap, webStat, webMsg, ov, minFree ->
+            Quint(drawSnap, webStat, webMsg, ov, minFree)
         }
     ) { avState, resolved, pack, roomBundle, extra ->
         Triple(
@@ -247,9 +272,12 @@ class DeskBotViewModel(
                 memorySnapshot = roomBundle.first,
                 roomSnapshot = roomBundle.second,
                 notebookUiState = roomBundle.third,
-                extraFlags = extra.first to extra.second
+                drawingState = extra.first,
+                webAnalyzeStatus = extra.second,
+                lastWebSummaryMessage = extra.third,
+                extraFlags = extra.fourth to extra.fifth.first
             ),
-            extra.third,
+            extra.fifth.second,
             Unit
         )
     }
@@ -280,13 +308,20 @@ class DeskBotViewModel(
     ) { partial, avatarTriple ->
         val avatarSlice = avatarTriple.first
         val freeMixOpen = avatarTriple.second
+        val activeTheme = partial.settings.customAccentHex?.let {
+            AccentColorUtils.resolveFromHexOrAlias(it, partial.settings.customAccentReason)
+        } ?: AccentColorUtils.fromPalette(partial.settings.avatarPalette)
         partial.copy(
             avatarState = avatarSlice.avatarState,
             avatarResolved = avatarSlice.avatarResolved,
+            activeAccentTheme = activeTheme,
             customPixelPack = avatarSlice.customPack,
             memorySnapshot = avatarSlice.memorySnapshot,
             roomSnapshot = avatarSlice.roomSnapshot,
             notebookUiState = avatarSlice.notebookUiState,
+            drawingState = avatarSlice.drawingState,
+            webAnalyzeStatus = avatarSlice.webAnalyzeStatus,
+            lastWebSummaryMessage = avatarSlice.lastWebSummaryMessage,
             showOverlayPermissionBanner = avatarSlice.extraFlags.first,
             isMinimized = avatarSlice.extraFlags.second,
             studioOpenInFreeMix = freeMixOpen
@@ -555,6 +590,58 @@ class DeskBotViewModel(
         settingsRepository.setDisplayMode(DisplayMode.SPARK_ROOM)
         roomController.openMemoryNotebook()
         _route.value = DeskBotRoute.HUD
+    }
+
+    fun setAllowAutonomousColors(enabled: Boolean) {
+        settingsRepository.setAllowAutonomousColors(enabled)
+    }
+
+    fun resetCustomAccentColor() {
+        settingsRepository.setCustomAccentColor(null, "")
+    }
+
+    fun setMirrorUserActivitiesInRoom(enabled: Boolean) {
+        settingsRepository.setMirrorUserActivitiesInRoom(enabled)
+    }
+
+    fun stepDrawingFrame(nowMs: Long) {
+        drawingEngine.stepFrame(nowMs)
+    }
+
+    fun clearDrawing() {
+        drawingEngine.erase(EraseDrawingMode.ALL)
+    }
+
+    fun submitWebsiteLink(rawUrl: String, focus: String = "full honest critique") {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return
+        _route.value = DeskBotRoute.HUD
+        webSummaryDismissJob?.cancel()
+        viewModelScope.launch {
+            val res = onAnalyzeAndShareWebsite(clean, focus)
+            if (res != null) {
+                val msg = if (res.errorMessage != null) {
+                    "URL check failed: ${res.errorMessage}"
+                } else {
+                    val titleStr = res.title.ifBlank { res.finalUrl }
+                    if (voiceEngine.state.value.isConnected) {
+                        "Sent '$titleStr' to Spark (${res.mainText.length} chars rendered)"
+                    } else {
+                        "Analyzed '$titleStr' (${res.mainText.length} chars) — start Voice for Spark's review"
+                    }
+                }
+                _lastWebSummaryMessage.value = msg
+                webSummaryDismissJob = launch {
+                    delay(5_500L)
+                    _lastWebSummaryMessage.value = null
+                }
+            }
+        }
+    }
+
+    fun dismissWebSummaryMessage() {
+        webSummaryDismissJob?.cancel()
+        _lastWebSummaryMessage.value = null
     }
 
     fun setAvatarPalette(palette: AvatarPalette) {
@@ -857,6 +944,11 @@ class DeskBotViewModel(
                 retroSfxPlayer = container.retroSfxPlayer,
                 memoryManager = container.memoryManager,
                 roomController = container.roomController,
+                drawingEngine = container.drawingEngine,
+                webAnalyzeStatusFlow = container.webAnalyzeStatus,
+                onAnalyzeAndShareWebsite = { url, focus ->
+                    container.liveVoiceEngine.analyzeAndShareWebsite(url, focus)
+                },
                 isMinimizedFlow = container.isMinimized,
                 windowMinimizeRequests = container.windowMinimizeRequests,
                 onMinimizeApp = { container.requestMinimize() },

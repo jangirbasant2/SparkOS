@@ -23,6 +23,9 @@ interface SettingsRepository {
     fun setDisplayMode(mode: DisplayMode)
     fun setAutoEnterRoomIdle(option: RoomIdleAutoEnterOption)
     fun setAvatarPalette(palette: AvatarPalette)
+    fun setCustomAccentColor(hexColor: String?, moodReason: String = "")
+    fun setAllowAutonomousColors(enabled: Boolean)
+    fun setMirrorUserActivitiesInRoom(enabled: Boolean)
     fun setRetroPixelGridEffect(enabled: Boolean)
     fun setFollowFaceOnScreen(enabled: Boolean)
     fun setAllowAiEmotionControl(enabled: Boolean)
@@ -80,8 +83,47 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     }
 
     override fun setAvatarPalette(palette: AvatarPalette) {
-        prefs.edit { putString(KEY_AVATAR_PALETTE, palette.name) }
-        _settings.update { it.copy(avatarPalette = palette) }
+        prefs.edit {
+            putString(KEY_AVATAR_PALETTE, palette.name)
+            remove(KEY_CUSTOM_ACCENT_HEX)
+            remove(KEY_CUSTOM_ACCENT_REASON)
+        }
+        _settings.update {
+            it.copy(
+                avatarPalette = palette,
+                customAccentHex = null,
+                customAccentReason = ""
+            )
+        }
+    }
+
+    override fun setCustomAccentColor(hexColor: String?, moodReason: String) {
+        val clean = hexColor?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit {
+            if (clean == null) {
+                remove(KEY_CUSTOM_ACCENT_HEX)
+                remove(KEY_CUSTOM_ACCENT_REASON)
+            } else {
+                putString(KEY_CUSTOM_ACCENT_HEX, clean)
+                putString(KEY_CUSTOM_ACCENT_REASON, moodReason.trim())
+            }
+        }
+        _settings.update {
+            it.copy(
+                customAccentHex = clean,
+                customAccentReason = if (clean == null) "" else moodReason.trim()
+            )
+        }
+    }
+
+    override fun setAllowAutonomousColors(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_ALLOW_AUTONOMOUS_COLORS, enabled) }
+        _settings.update { it.copy(allowAutonomousColors = enabled) }
+    }
+
+    override fun setMirrorUserActivitiesInRoom(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_MIRROR_USER_ACTIVITIES, enabled) }
+        _settings.update { it.copy(mirrorUserActivitiesInRoom = enabled) }
     }
 
     override fun setAutoEnterRoomIdle(option: RoomIdleAutoEnterOption) {
@@ -220,8 +262,8 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         val lens = CameraLens.entries.firstOrNull { it.name == lensName } ?: CameraLens.FRONT
         val modelName = prefs.getString(KEY_LIVE_MODEL, LiveVoiceModel.GEMINI_LIVE_1.name)
         val liveModel = LiveVoiceModel.entries.firstOrNull { it.name == modelName } ?: LiveVoiceModel.GEMINI_LIVE_1
-        val voiceName = prefs.getString(KEY_ASSISTANT_VOICE, AssistantVoice.KORE.name)
-        val assistantVoice = AssistantVoice.entries.firstOrNull { it.name == voiceName } ?: AssistantVoice.KORE
+        val voiceName = prefs.getString(KEY_ASSISTANT_VOICE, AssistantVoice.CHARON.name)
+        val assistantVoice = AssistantVoice.entries.firstOrNull { it.name == voiceName } ?: AssistantVoice.CHARON
         val proactivityName = prefs.getString(KEY_COMPANION_PROACTIVITY, SocialProactivityMode.FRIEND.name)
         val proactivity = SocialProactivityMode.entries.firstOrNull { it.name == proactivityName }
             ?: SocialProactivityMode.FRIEND
@@ -237,6 +279,10 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
             displayMode = displayMode,
             autoEnterRoomIdle = autoEnterRoom,
             avatarPalette = palette,
+            customAccentHex = prefs.getString(KEY_CUSTOM_ACCENT_HEX, null)?.takeIf { it.isNotBlank() },
+            customAccentReason = prefs.getString(KEY_CUSTOM_ACCENT_REASON, "").orEmpty(),
+            allowAutonomousColors = prefs.getBoolean(KEY_ALLOW_AUTONOMOUS_COLORS, true),
+            mirrorUserActivitiesInRoom = prefs.getBoolean(KEY_MIRROR_USER_ACTIVITIES, true),
             retroPixelGridEffect = prefs.getBoolean(KEY_RETRO_PIXEL_GRID, true),
             followFaceOnScreen = prefs.getBoolean(KEY_FOLLOW_FACE_ON_SCREEN, false),
             allowAiEmotionControl = prefs.getBoolean(KEY_ALLOW_AI_EMOTION_CONTROL, true),
@@ -300,6 +346,10 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         private const val KEY_DISPLAY_MODE = "display_mode"
         private const val KEY_AUTO_ENTER_ROOM_IDLE = "auto_enter_room_idle"
         private const val KEY_AVATAR_PALETTE = "avatar_palette"
+        private const val KEY_CUSTOM_ACCENT_HEX = "custom_accent_hex"
+        private const val KEY_CUSTOM_ACCENT_REASON = "custom_accent_reason"
+        private const val KEY_ALLOW_AUTONOMOUS_COLORS = "allow_autonomous_colors"
+        private const val KEY_MIRROR_USER_ACTIVITIES = "mirror_user_activities_in_room"
         private const val KEY_RETRO_PIXEL_GRID = "retro_pixel_grid_effect"
         private const val KEY_FOLLOW_FACE_ON_SCREEN = "follow_face_on_screen"
         private const val KEY_ALLOW_AI_EMOTION_CONTROL = "allow_ai_emotion_control"

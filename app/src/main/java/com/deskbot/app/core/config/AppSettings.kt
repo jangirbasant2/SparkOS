@@ -132,10 +132,11 @@ enum class LiveVoiceModel(val modelId: String, val displayLabel: String) {
  * Prebuilt natural assistant voices supported by Gemini Live speechConfig.
  */
 enum class AssistantVoice(val voiceName: String, val displayLabel: String) {
-    KORE("Kore", "Kore (Crisp)"),
-    PUCK("Puck", "Puck (Balanced)"),
-    CHARON("Charon", "Charon (Warm)"),
+    CHARON("Charon", "Charon (British Male)"),
+    ORUS("Orus", "Orus (Crisp Male)"),
     FENRIR("Fenrir", "Fenrir (Deep)"),
+    PUCK("Puck", "Puck (Balanced)"),
+    KORE("Kore", "Kore (Crisp)"),
     AOEDE("Aoede", "Aoede (Bright)")
 }
 
@@ -160,6 +161,10 @@ data class AppSettings(
     val displayMode: DisplayMode = DisplayMode.AVATAR,
     val autoEnterRoomIdle: RoomIdleAutoEnterOption = RoomIdleAutoEnterOption.OFF,
     val avatarPalette: AvatarPalette = AvatarPalette.NEON_LIME,
+    val customAccentHex: String? = null,
+    val customAccentReason: String = "",
+    val allowAutonomousColors: Boolean = true,
+    val mirrorUserActivitiesInRoom: Boolean = true,
     val retroPixelGridEffect: Boolean = true,
     val followFaceOnScreen: Boolean = false,
     val allowAiEmotionControl: Boolean = true,
@@ -173,7 +178,7 @@ data class AppSettings(
     val preferredCameraLens: CameraLens = CameraLens.FRONT,
     val hasGeminiApiKey: Boolean = false,
     val liveModel: LiveVoiceModel = LiveVoiceModel.GEMINI_LIVE_1,
-    val assistantVoice: AssistantVoice = AssistantVoice.KORE,
+    val assistantVoice: AssistantVoice = AssistantVoice.CHARON,
     val streamCameraToVoiceAi: Boolean = true,
     val askOutLoudOnUnknownGestures: Boolean = true,
     val autoReactToKnownGestures: Boolean = false,

@@ -23,7 +23,9 @@ import android.widget.TextView
 import com.deskbot.app.MainActivity
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.AvatarResolvedState
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.AvatarPalette
+import com.deskbot.app.core.config.ResolvedAccentTheme
 import com.deskbot.app.devicecontrol.OverlayActionFeedback
 import com.deskbot.app.voice.VoiceState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,6 +69,8 @@ class SparkOverlayController(
     @Volatile
     private var latestPalette: AvatarPalette = AvatarPalette.NEON_LIME
     @Volatile
+    private var latestAccentTheme: ResolvedAccentTheme = AccentColorUtils.fromPalette(AvatarPalette.NEON_LIME)
+    @Volatile
     private var latestResolved: AvatarResolvedState = AvatarResolvedState()
     @Volatile
     private var latestVoiceState: VoiceState = VoiceState.OFFLINE
@@ -99,7 +103,7 @@ class SparkOverlayController(
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(12).toFloat()
                     setColor(0xF0050708.toInt())
-                    setStroke(dp(2), latestPalette.primaryArgb.toInt())
+                    setStroke(dp(2), latestAccentTheme.primaryArgb.toInt())
                 }
             }
 
@@ -157,20 +161,23 @@ class SparkOverlayController(
         resolved: AvatarResolvedState,
         palette: AvatarPalette,
         voiceState: VoiceState,
-        isMuted: Boolean
+        isMuted: Boolean,
+        accentTheme: ResolvedAccentTheme = AccentColorUtils.fromPalette(palette)
     ) {
         latestResolved = resolved
         latestPalette = palette
+        latestAccentTheme = accentTheme
         latestVoiceState = voiceState
         latestMuted = isMuted
 
         if (rootLayout == null) return
         mainHandler.post {
+            val primaryColorInt = accentTheme.primaryArgb.toInt()
             val bg = miniFaceView?.background as? GradientDrawable
-            bg?.setStroke(dp(2), palette.primaryArgb.toInt())
-            miniFaceView?.updateVisualState(resolved, palette, voiceState, isMuted)
+            bg?.setStroke(dp(2), primaryColorInt)
+            miniFaceView?.updateVisualState(resolved, accentTheme, voiceState, isMuted)
             muteBtnText?.text = if (isMuted) "UNMUTE" else "MUTE MIC"
-            muteBtnText?.setTextColor(if (isMuted) 0xFFFFB800.toInt() else palette.primaryArgb.toInt())
+            muteBtnText?.setTextColor(if (isMuted) 0xFFFFB800.toInt() else primaryColorInt)
         }
     }
 
@@ -348,18 +355,18 @@ class SparkOverlayController(
     private class MiniSparkFaceView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var resolved = AvatarResolvedState()
-        private var palette = AvatarPalette.NEON_LIME
+        private var accentTheme = AccentColorUtils.fromPalette(AvatarPalette.NEON_LIME)
         private var voiceState = VoiceState.OFFLINE
         private var isMuted = false
 
         fun updateVisualState(
             resolvedState: AvatarResolvedState,
-            pal: AvatarPalette,
+            theme: ResolvedAccentTheme,
             vState: VoiceState,
             muted: Boolean
         ) {
             resolved = resolvedState
-            palette = pal
+            accentTheme = theme
             voiceState = vState
             isMuted = muted
             invalidate()
@@ -371,7 +378,7 @@ class SparkOverlayController(
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            val primaryColor = palette.primaryArgb.toInt()
+            val primaryColor = accentTheme.primaryArgb.toInt()
             val eyeW = w * 0.20f
             val eyeH = when {
                 resolved.expression == AvatarFaceExpression.SLEEPY -> h * 0.10f

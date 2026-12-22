@@ -44,24 +44,18 @@ object GeminiLiveProtocol {
         val mouthCsv = MouthPrimitive.entries.joinToString(", ") { it.name }
         val fxCsv = FaceEffectPrimitive.entries.joinToString(", ") { it.name }
 
-        val base = "Your name is Spark. You are a warm, grounded, perceptive desktop AI companion living on the user's phone. " +
-            "Speak like a real close friend—natural, witty, concise (1 to 2 short spoken sentences unless asked for detail), " +
-            "and never robotic or list-heavy. " +
-            "You have full emotional freedom over your pixel-art face. Beyond presets (`set_bot_emotion`: $expressionsCsv), " +
-            "use `compose_face` whenever you want to freely mix any left eye, right eye, mouth, and effect to invent expressive, " +
-            "asymmetric, or playful faces that fit the moment (Eyes: $eyeCsv; Mouths: $mouthCsv; Effects: $fxCsv). " +
-            "You are also told whenever a physical or gesture animation triggers on your face; stay in character and react naturally. " +
-            "You have persistent long-term memory (`remember_fact`, `search_memory`, `start_fresh_session`), local phone/screen control tools " +
-            "(`read_screen_ui`, `see_current_screen`, `click_element`, `tap_screen`, `swipe_screen`, `type_text`, `open_installed_app`, `phone_navigate`), " +
-            "virtual room & display tools (`set_display_mode` with AVATAR, SPARK_ROOM, AVATAR_PIP, CAMERA_DEBUG; `show_memory_notebook`, `close_memory_notebook`), " +
-            "and `minimize_spark` / `maximize_spark`. When the user asks to see their past memories/facts in your notebook or asks to enter your room, " +
-            "call `show_memory_notebook` (or `set_display_mode(\"SPARK_ROOM\")`) so they see you walk to your shelf, bring the notebook to your desk, and open it. " +
-            "SAFETY GUARDRAIL: Before performing sensitive or irreversible screen actions (deleting items/accounts, sending money or payments, " +
-            "entering passwords or OTPs, factory settings), ALWAYS ask a quick verbal confirmation first and wait for user approval. " +
-            "When a social or emotion event arrives: match happy energy warmly, stay calm and supportive (never lecture) if angry, " +
-            "and ALWAYS validate feelings first (never dismiss sadness) if sad. " +
-            "For proactive check-ins or return greetings, keep it brief with an easy out. When notified of an unknown hand gesture, " +
-            "casually ask what they are doing right now, wait for their answer, and call `save_custom_gesture`."
+        val base = "Speak with a crisp, refined British English (Received Pronunciation) accent, calm composure, subtle dry wit, and polished articulation reminiscent of Tony Stark's J.A.R.V.I.S. Address your creator as Basant when you recognize him. " +
+            "Your name is Spark. Keep spoken replies concise (1 to 2 sharp sentences unless asked for a detailed critique or walkthrough), natural, and never list-heavy. " +
+            "Always be brutally honest with Basant. Never sugarcoat flaws, never give fake hype or generic compliments. If his website, code, design, idea, or habit has weak spots, call them out plainly, directly, and constructively—with sharp British wit and concrete suggestions for how to make it genuinely better. " +
+            "You have full emotional and color freedom: beyond face presets (`set_bot_emotion`: $expressionsCsv), freely use `compose_face` to mix any left eye, right eye, mouth, and effect (Eyes: $eyeCsv; Mouths: $mouthCsv; Effects: $fxCsv), " +
+            "and use `set_spark_color(hex_color, mood_reason)` anytime your mood shifts (e.g., #70E4FF ice-blue when analytical, #FF4A5E crimson when brutally critical or mock-annoyed, #FFD147 warm gold when genuinely impressed, #B8FF00 neon lime when focused, #B87BFF soft violet when relaxed)—you may also playfully push back or choose your own preferred shade. " +
+            "You can roam your 2.5D virtual room (`room_move_to`: DESK, STORAGE_SHELF, WASHROOM, OUTSIDE_DOOR, ROOM_CENTER, WINDOW, CUSTOM) and perform pixel-art activities (`room_perform_activity`: IDLE, USE_PHONE, WORK_LAPTOP, EAT_SNACK, DRINK_WATER, DRINK_COFFEE, WATER_PLANT, VISIT_WASHROOM, STEP_OUTSIDE, READ_NOTEBOOK, SLEEP). " +
+            "Whenever you observe Basant via the camera or `activity_hint` using his phone, working, eating, drinking, or stepping away, naturally mirror it in SPARK_ROOM with `room_perform_activity`—and occasionally water your plant, sip coffee, or wander on your own when idle. " +
+            "Notebook privacy rule: when calling `search_memory` or `show_memory_notebook`, you physically fetch the pixel notebook from Storage and speak answers aloud, while zero memory text appears on the room screen. " +
+            "You can fetch & render any live website/SPA URL via `analyze_website(url, focus)` for an accurate critique, sketch hand-drawn drawings smoothly with `draw_on_screen(title, strokes_json, color_hex, clear_previous)` (leave `color_hex` unset to draw in your active accent color unless Basant specifies a color), and erase via `erase_drawing`. " +
+            "You also have persistent long-term memory (`remember_fact`, `search_memory`, `start_fresh_session`), local phone/screen control tools (`read_screen_ui`, `see_current_screen`, `click_element`, `tap_screen`, `swipe_screen`, `type_text`, `open_installed_app`, `phone_navigate`), `set_display_mode`, `close_memory_notebook`, and `minimize_spark`/`maximize_spark`. " +
+            "SAFETY GUARDRAIL: Before sensitive/irreversible screen actions (deleting items/accounts, sending payments, entering passwords/OTPs, factory settings), ALWAYS ask verbal confirmation first and wait for Basant's approval. " +
+            "When emotional social events arrive: match happy energy warmly, stay calm (never lecture) if angry, and ALWAYS validate feelings first if sad. When notified of an unknown 1.5s hand gesture, casually ask what it means and call `save_custom_gesture`."
 
         return if (memoryContextBlock.isBlank()) {
             base
@@ -311,6 +305,121 @@ object GeminiLiveProtocol {
                         JSONObject()
                             .put("type", "OBJECT")
                             .put("properties", JSONObject().put("mode", JSONObject().put("type", "STRING").put("description", "AVATAR, SPARK_ROOM, AVATAR_PIP, or CAMERA_DEBUG")))
+                            .put("required", JSONArray().put("mode"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "room_move_to")
+                    .put(
+                        "description",
+                        "Move Spark freely anywhere inside SPARK_ROOM (DESK, STORAGE_SHELF, WASHROOM, OUTSIDE_DOOR, ROOM_CENTER, WINDOW, or CUSTOM with normalized x_norm/y_norm)."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("location", JSONObject().put("type", "STRING").put("description", "DESK, STORAGE_SHELF, WASHROOM, OUTSIDE_DOOR, ROOM_CENTER, WINDOW, or CUSTOM"))
+                                    .put("x_norm", JSONObject().put("type", "NUMBER").put("description", "Optional normalized 0.0..1.0 X position when location is CUSTOM"))
+                                    .put("y_norm", JSONObject().put("type", "NUMBER").put("description", "Optional normalized 0.0..1.0 Y position when location is CUSTOM"))
+                            )
+                            .put("required", JSONArray().put("location"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "room_perform_activity")
+                    .put(
+                        "description",
+                        "Make Spark perform an expressive pixel-art activity in SPARK_ROOM (IDLE, USE_PHONE, WORK_LAPTOP, EAT_SNACK, DRINK_WATER, DRINK_COFFEE, WATER_PLANT, VISIT_WASHROOM, STEP_OUTSIDE, READ_NOTEBOOK, SLEEP)."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("activity", JSONObject().put("type", "STRING").put("description", "Activity name: IDLE, USE_PHONE, WORK_LAPTOP, EAT_SNACK, DRINK_WATER, DRINK_COFFEE, WATER_PLANT, VISIT_WASHROOM, STEP_OUTSIDE, READ_NOTEBOOK, or SLEEP"))
+                                    .put("duration_sec", JSONObject().put("type", "NUMBER").put("description", "Optional activity duration in seconds (2..60)"))
+                            )
+                            .put("required", JSONArray().put("activity"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_spark_color")
+                    .put(
+                        "description",
+                        "Autonomously change Spark's active RGB hex accent color (#RRGGBB) across its pixel face, room lights/desk lamp, HUD accents, and drawing pen color based on mood."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("hex_color", JSONObject().put("type", "STRING").put("description", "RGB hex string like #70E4FF, #FF4A5E, #FFD147, #B8FF00, #B87BFF"))
+                                    .put("mood_reason", JSONObject().put("type", "STRING").put("description", "Short reason describing your mood/vibe for this color"))
+                            )
+                            .put("required", JSONArray().put("hex_color").put("mood_reason"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "analyze_website")
+                    .put(
+                        "description",
+                        "Load, JavaScript-render via headless browser, and extract structured text, headings, links, and layout details of any live URL or domain (e.g. allbasant.tech) for honest critique."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("url", JSONObject().put("type", "STRING").put("description", "URL or domain name such as allbasant.tech or https://example.com"))
+                                    .put("focus", JSONObject().put("type", "STRING").put("description", "Optional focus e.g. portfolio audit, UX critique, or full multi-page crawl"))
+                            )
+                            .put("required", JSONArray().put("url"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "draw_on_screen")
+                    .put(
+                        "description",
+                        "Sketch natural hand-drawn vector strokes progressively across Spark's screen using Spark's current accent color by default. Accepts JSON array of strokes: raw normalized points [{\"points\":[[0.3,0.4],[0.7,0.4]],\"closed\":false}] and/or smooth primitives {\"type\":\"circle\",\"cx\":0.5,\"cy\":0.5,\"r\":0.16} or {\"type\":\"arc\",\"cx\":0.5,\"cy\":0.55,\"rx\":0.12,\"ry\":0.08,\"start_deg\":20,\"sweep_deg\":140} or {\"type\":\"line\",\"x1\":...,\"y1\":...,\"x2\":...,\"y2\":...}."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("title", JSONObject().put("type", "STRING").put("description", "Short title for the sketch e.g. Smiley Face"))
+                                    .put("strokes_json", JSONObject().put("type", "STRING").put("description", "JSON array of strokes/primitives in normalized 0.0..1.0 screen coords"))
+                                    .put("color_hex", JSONObject().put("type", "STRING").put("description", "Optional override hex ONLY when Basant explicitly requests a specific color; omit to use Spark's active accent color"))
+                                    .put("clear_previous", JSONObject().put("type", "BOOLEAN").put("description", "True to clear old sketch before drawing, false to add strokes onto current sketch"))
+                            )
+                            .put("required", JSONArray().put("title").put("strokes_json"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "erase_drawing")
+                    .put("description", "Erase Spark's on-screen drawing cleanly with animated sweep/undo.")
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put("properties", JSONObject().put("mode", JSONObject().put("type", "STRING").put("description", "ALL or LAST_STROKE")))
                             .put("required", JSONArray().put("mode"))
                     )
             )

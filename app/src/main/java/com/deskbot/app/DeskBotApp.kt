@@ -3,16 +3,19 @@ package com.deskbot.app
 import android.app.Application
 import android.os.SystemClock
 import com.deskbot.app.avatar.AvatarController
+import com.deskbot.app.avatar.draw.SparkDrawingEngine
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
 import com.deskbot.app.avatar.room.SparkRoomController
 import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.avatar.studio.JsonCustomPixelPackRepository
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.ApiKeyVerifier
 import com.deskbot.app.core.config.BatteryStatusMonitor
 import com.deskbot.app.core.config.EncryptedSettingsRepository
 import com.deskbot.app.core.config.GeminiApiKeyVerifier
 import com.deskbot.app.core.config.SettingsRepository
+import com.deskbot.app.web.WebLinkAnalyzer
 import com.deskbot.app.devicecontrol.LocalPhoneController
 import com.deskbot.app.hardware.RobotActuatorController
 import com.deskbot.app.hardware.SimulatedActuatorStub
@@ -127,6 +130,12 @@ class AppContainer(application: Application) {
     val deskBotAvatarController: DeskBotAvatarController by lazy { DeskBotAvatarController() }
     val avatarController: AvatarController get() = deskBotAvatarController
     val roomController: SparkRoomController by lazy { SparkRoomController(memoryManager = memoryManager) }
+    val drawingEngine: SparkDrawingEngine by lazy { SparkDrawingEngine() }
+    val webLinkAnalyzer: WebLinkAnalyzer by lazy { WebLinkAnalyzer(application) }
+
+    private val _webAnalyzeStatus = MutableStateFlow<String?>(null)
+    val webAnalyzeStatus: StateFlow<String?> = _webAnalyzeStatus.asStateFlow()
+
     val retroSfxPlayer: RetroSoundEffectPlayer by lazy { RetroSoundEffectPlayer() }
     val customPixelPackRepository: CustomPixelPackRepository by lazy {
         JsonCustomPixelPackRepository(application)
@@ -155,7 +164,7 @@ class AppContainer(application: Application) {
         )
     }
 
-    val voiceEngine: VoiceAssistantEngine by lazy {
+    val liveVoiceEngine: GeminiLiveVoiceEngine by lazy {
         GeminiLiveVoiceEngine(
             context = application,
             settingsRepository = settingsRepository,
@@ -167,10 +176,15 @@ class AppContainer(application: Application) {
             avatarController = deskBotAvatarController,
             memoryManager = memoryManager,
             roomController = roomController,
+            drawingEngine = drawingEngine,
+            webLinkAnalyzer = webLinkAnalyzer,
+            onWebAnalyzeStatus = { status -> _webAnalyzeStatus.value = status },
             onMinimizeRequested = { requestMinimize() },
             onMaximizeRequested = { requestMaximize() }
         )
     }
+
+    val voiceEngine: VoiceAssistantEngine get() = liveVoiceEngine
 
     // Future-phase subsystem stubs (Phases 6-12)
     val smartHomeController: SmartHomeController by lazy { LocalSmartHomeStub() }
@@ -208,13 +222,24 @@ class AppContainer(application: Application) {
                 voiceEngine.state,
                 voiceEngine.liveSnapshot
             ) { resolved, settings, vState, vLive ->
-                OverlayVisualSnapshot(resolved, settings.avatarPalette, vState, vLive.isMuted)
+                OverlayVisualSnapshot(
+                    resolved = resolved,
+                    palette = settings.avatarPalette,
+                    customHex = settings.customAccentHex,
+                    customReason = settings.customAccentReason,
+                    voiceState = vState,
+                    isMuted = vLive.isMuted
+                )
             }.collect { snap ->
+                val theme = snap.customHex?.let {
+                    AccentColorUtils.resolveFromHexOrAlias(it, snap.customReason)
+                } ?: AccentColorUtils.fromPalette(snap.palette)
                 overlayController.updateLiveVisuals(
                     resolved = snap.resolved,
                     palette = snap.palette,
                     voiceState = snap.voiceState,
-                    isMuted = snap.isMuted
+                    isMuted = snap.isMuted,
+                    accentTheme = theme
                 )
             }
         }
@@ -267,6 +292,8 @@ class AppContainer(application: Application) {
     private data class OverlayVisualSnapshot(
         val resolved: com.deskbot.app.avatar.engine.AvatarResolvedState,
         val palette: com.deskbot.app.core.config.AvatarPalette,
+        val customHex: String?,
+        val customReason: String,
         val voiceState: com.deskbot.app.voice.VoiceState,
         val isMuted: Boolean
     )

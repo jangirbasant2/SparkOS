@@ -75,6 +75,10 @@ fun SettingsScreen(
     onSelectDisplayMode: (DisplayMode) -> Unit,
     onSelectAutoEnterRoomIdle: (RoomIdleAutoEnterOption) -> Unit,
     onTestMemoryNotebook: () -> Unit,
+    onToggleAllowAutonomousColors: (Boolean) -> Unit,
+    onResetCustomAccentColor: () -> Unit,
+    onToggleMirrorUserActivities: (Boolean) -> Unit,
+    onSubmitWebsiteLink: (String, String) -> Unit,
     onSelectAvatarPalette: (AvatarPalette) -> Unit,
     onToggleRetroPixelGrid: (Boolean) -> Unit,
     onToggleFollowFaceOnScreen: (Boolean) -> Unit,
@@ -124,6 +128,7 @@ fun SettingsScreen(
     }
     var revealApiKey by remember { mutableStateOf(false) }
     var enrollNameDraft by remember { mutableStateOf("") }
+    var urlDraft by remember { mutableStateOf("") }
     var renameTargetGesture by remember { mutableStateOf<CustomGesture?>(null) }
     var renameDraft by remember { mutableStateOf("") }
 
@@ -162,7 +167,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "PHASE 1–5.6 VIRTUAL ROOM, MEMORY, VISION, VOICE & OVERLAY",
+                        text = "PHASE 1–5.7 JARVIS VOICE, ROOM MIRRORING, WEB ANALYZER & DRAWING",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
@@ -282,6 +287,56 @@ fun SettingsScreen(
                         subtitle = "Default OFF: keeps face dead-center for future pan-tilt motors while background offsetX/Y keeps tracking.",
                         checked = uiState.settings.followFaceOnScreen,
                         onCheckedChange = onToggleFollowFaceOnScreen
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Allow Spark Autonomous Color Changes",
+                        subtitle = "Lets Spark shift its active hex color by mood across its face, room lights & drawing pen.",
+                        checked = uiState.settings.allowAutonomousColors,
+                        onCheckedChange = onToggleAllowAutonomousColors
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(DeskBotColors.SurfaceElevated)
+                            .border(1.dp, DeskBotColors.BorderSubtle, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(uiState.activeAccentTheme.primaryArgb))
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val moodSuffix = if (uiState.activeAccentTheme.moodReason.isNotBlank()) {
+                                " · ${uiState.activeAccentTheme.moodReason}"
+                            } else {
+                                ""
+                            }
+                            Text(
+                                text = "Live Color: ${uiState.activeAccentTheme.hex}$moodSuffix",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DeskBotColors.TextPrimary
+                            )
+                        }
+                        if (uiState.settings.customAccentHex != null) {
+                            TextButton(onClick = onResetCustomAccentColor) {
+                                Text("Reset", style = MaterialTheme.typography.labelSmall, color = DeskBotColors.LimeTrack)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = "Mirror Basant's Activities in Room",
+                        subtitle = "Mirrors real-world phone, laptop/work, eating, drinking & step-away cues cleanly in Spark's Room.",
+                        checked = uiState.settings.mirrorUserActivitiesInRoom,
+                        onCheckedChange = onToggleMirrorUserActivities
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     SettingSwitchRow(
@@ -587,6 +642,21 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
             ) {
                 SectionCard(title = "ENROLLED FACES (${uiState.enrolledFaces.size})") {
+                    val hasBasant = uiState.enrolledFaces.any { it.name.equals("Basant", ignoreCase = true) }
+                    if (!hasBasant) {
+                        Button(
+                            onClick = { onStartFaceEnrollment("Basant") },
+                            enabled = uiState.permissions.cameraGranted,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeskBotColors.LimeTrack,
+                                contentColor = DeskBotColors.BlackVoid
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Enroll Basant (Owner Shortcut)", style = MaterialTheme.typography.labelMedium, color = Color.Black)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -741,6 +811,45 @@ fun SettingsScreen(
                         status = uiState.apiKeyStatus,
                         hasSavedKey = uiState.settings.hasGeminiApiKey
                     )
+                }
+
+                SectionCard(title = "SEND LINK TO SPARK (WEB ANALYZER)") {
+                    Text(
+                        text = "Paste a live URL or domain (e.g. allbasant.tech) so headless Chromium renders the page for Spark's critique.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeskBotColors.TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = urlDraft,
+                            onValueChange = { urlDraft = it },
+                            singleLine = true,
+                            label = { Text("Website URL") },
+                            placeholder = { Text("allbasant.tech") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = DeskBotColors.LimeTrack,
+                                unfocusedBorderColor = DeskBotColors.BorderSubtle,
+                                focusedLabelColor = DeskBotColors.LimeTrack,
+                                cursorColor = DeskBotColors.LimeTrack
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = { onSubmitWebsiteLink(urlDraft, "full honest critique") },
+                            enabled = urlDraft.trim().isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeskBotColors.LimeTrack,
+                                contentColor = DeskBotColors.BlackVoid
+                            )
+                        ) {
+                            Text("Analyze", style = MaterialTheme.typography.labelMedium, color = Color.Black)
+                        }
+                    }
                 }
 
                 SectionCard(title = "SPARK MEMORY (${uiState.memorySnapshot.facts.size} FACTS · ${uiState.memorySnapshot.sessionCount} SESSIONS)") {

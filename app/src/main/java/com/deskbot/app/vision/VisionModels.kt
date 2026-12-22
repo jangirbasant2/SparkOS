@@ -147,6 +147,7 @@ data class TrackingTelemetry(
     val recognizedFace: RecognizedFace = RecognizedFace(),
     val activeGesture: GestureMatch? = null,
     val fingerGunAimActive: Boolean = false,
+    val activityHint: String = "NONE",
     val timestampMs: Long = 0L
 )
 

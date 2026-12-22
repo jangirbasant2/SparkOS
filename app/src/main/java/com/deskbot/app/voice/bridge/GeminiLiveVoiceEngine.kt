@@ -3,12 +3,15 @@ package com.deskbot.app.voice.bridge
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.deskbot.app.avatar.draw.SparkDrawingEngine
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
 import com.deskbot.app.avatar.room.SparkRoomController
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.core.config.DisplayMode
+import com.deskbot.app.core.config.ResolvedAccentTheme
 import com.deskbot.app.core.config.SettingsRepository
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.memory.SparkMemoryManager
@@ -27,6 +30,8 @@ import com.deskbot.app.voice.audio.DuplexAudioEngine
 import com.deskbot.app.voice.live.GeminiLiveProtocol
 import com.deskbot.app.voice.live.GeminiLiveWebSocketClient
 import com.deskbot.app.voice.live.LiveServerMessage
+import com.deskbot.app.web.WebAnalysisResult
+import com.deskbot.app.web.WebLinkAnalyzer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +66,9 @@ class GeminiLiveVoiceEngine(
     private val avatarController: DeskBotAvatarController? = null,
     private val memoryManager: SparkMemoryManager? = null,
     private val roomController: SparkRoomController? = null,
+    private val drawingEngine: SparkDrawingEngine? = null,
+    private val webLinkAnalyzer: WebLinkAnalyzer? = null,
+    private val onWebAnalyzeStatus: (String?) -> Unit = {},
     private val onMinimizeRequested: () -> Boolean = { false },
     private val onMaximizeRequested: () -> Boolean = { false },
     private val webSocketClient: GeminiLiveWebSocketClient = GeminiLiveWebSocketClient(),
@@ -146,6 +154,24 @@ class GeminiLiveVoiceEngine(
         isInSparkRoomProvider = {
             settingsRepository.settings.value.displayMode == DisplayMode.SPARK_ROOM
         },
+        currentDisplayModeProvider = { settingsRepository.settings.value.displayMode },
+        onRoomMoveTo = { target, xNorm, yNorm ->
+            roomController?.moveToLocation(target, xNorm, yNorm)
+        },
+        onRoomPerformActivity = { act, dur ->
+            val ctrl = roomController ?: return@VoiceToolHandler false
+            ctrl.performActivity(act, dur)
+            true
+        },
+        isAutonomousColorAllowed = { settingsRepository.settings.value.allowAutonomousColors },
+        activeAccentThemeProvider = { currentResolvedTheme() },
+        onSetSparkColor = { resolved ->
+            settingsRepository.setCustomAccentColor(resolved.hex, resolved.moodReason)
+            true
+        },
+        drawingEngine = drawingEngine,
+        webLinkAnalyzer = webLinkAnalyzer,
+        onWebAnalyzeStatus = onWebAnalyzeStatus,
         onVoiceEvent = { evt -> _events.tryEmit(evt) }
     )
 
@@ -476,9 +502,11 @@ class GeminiLiveVoiceEngine(
 
                 // 2. Silent context updates on major transitions without spamming spoken output
                 val identity = t.recognizedFace.displayLabel
+                val personName = if (t.recognizedFace.isOwnerBasant) "Basant" else identity
                 val mode = t.trackingMode.hudLabel
                 val expr = t.faceBehavior.sustainedEmotion.name
-                val majorChange = identity != lastSyncedIdentity || mode != lastSyncedMode
+                val activityHint = t.activityHint
+                val majorChange = identity != lastSyncedIdentity || mode != lastSyncedMode || (activityHint != "NONE")
                 val minorChangeElapsed = (expr != lastSyncedExpression) && (nowMs - lastContextPushMs >= SILENT_CONTEXT_MIN_INTERVAL_MS)
                 val periodicRefresh = (nowMs - lastContextPushMs >= SILENT_CONTEXT_REFRESH_MS) && t.trackingMode != TrackingMode.SEARCHING
 
@@ -487,7 +515,8 @@ class GeminiLiveVoiceEngine(
                     lastSyncedMode = mode
                     lastSyncedExpression = expr
                     lastContextPushMs = nowMs
-                    val silentSummary = "[VISION_CONTEXT] mode=$mode person=$identity emotion=$expr instant=${t.faceBehavior.instantEmotion.name} attn=${t.faceBehavior.attention.hudLabel} gesture=${activeGesture?.label ?: "NONE"} fingers=${t.handSummary.totalRaisedCount}"
+                    val themeHex = currentResolvedTheme().hex
+                    val silentSummary = "[VISION_CONTEXT] mode=$mode recognized_person=$personName owner_basant=${t.recognizedFace.isOwnerBasant} emotion=$expr instant=${t.faceBehavior.instantEmotion.name} attn=${t.faceBehavior.attention.hudLabel} gesture=${activeGesture?.label ?: "NONE"} fingers=${t.handSummary.totalRaisedCount} activity_hint=$activityHint mirror_in_room=${settings.mirrorUserActivitiesInRoom} view=${settings.displayMode.name} active_color=$themeHex"
                     webSocketClient.sendClientText(silentSummary, turnComplete = false)
                 }
             }
@@ -586,6 +615,45 @@ class GeminiLiveVoiceEngine(
         }
     }
 
+    private fun currentResolvedTheme(): ResolvedAccentTheme {
+        val s = settingsRepository.settings.value
+        val hex = s.customAccentHex
+        return if (!hex.isNullOrBlank()) {
+            AccentColorUtils.resolveFromHexOrAlias(hex, s.customAccentReason)
+                ?: AccentColorUtils.fromPalette(s.avatarPalette)
+        } else {
+            AccentColorUtils.fromPalette(s.avatarPalette)
+        }
+    }
+
+    /**
+     * Analyzes a user-pasted or shared URL and injects the rendered content into the active
+     * Gemini Live session so Spark delivers an honest spoken audit.
+     */
+    suspend fun analyzeAndShareWebsite(rawUrl: String, focus: String = "full critique"): WebAnalysisResult? {
+        val analyzer = webLinkAnalyzer ?: return null
+        return try {
+            val res = analyzer.analyzeUrl(
+                rawUrl = rawUrl,
+                focus = focus,
+                onStatus = onWebAnalyzeStatus
+            )
+            if (webSocketClient.isReady()) {
+                val payload = res.toPromptJson().toString()
+                val prompt = "[USER_SHARED_WEBSITE] Basant just sent link '${res.finalUrl}'. Extracted site content JSON: $payload\n" +
+                    "Give Basant your honest, constructive British critique right now based on what you actually see on the site."
+                val nowMs = SystemClock.uptimeMillis()
+                pendingVoiceLatencyStartMs = nowMs
+                micPauseUntilMs = nowMs + PROACTIVE_MIC_PAUSE_MS
+                webSocketClient.sendAudioStreamEnd()
+                webSocketClient.sendRealtimeText(prompt)
+            }
+            res
+        } finally {
+            onWebAnalyzeStatus(null)
+        }
+    }
+
     private fun handleServerMessage(msg: LiveServerMessage) {
         when (msg) {
             is LiveServerMessage.SetupComplete -> {
@@ -655,20 +723,22 @@ class GeminiLiveVoiceEngine(
             }
             is LiveServerMessage.ToolCalls -> {
                 val nowMs = SystemClock.uptimeMillis()
-                isExecutingToolCall = true
-                try {
-                    for (call in msg.calls) {
-                        val result = toolHandler.execute(call, nowMs)
-                        pendingVoiceLatencyStartMs = SystemClock.uptimeMillis()
-                        webSocketClient.sendToolResponse(result.toolResponseJson)
-                        Log.i(TAG, "Executed Live tool=${call.name} learned=${result.learnedGestureName ?: "-"}")
-                        if (call.name == "save_custom_gesture") {
-                            _liveSnapshot.update { it.copy(isWaitingForGestureAnswer = false) }
+                scope.launch {
+                    isExecutingToolCall = true
+                    try {
+                        for (call in msg.calls) {
+                            val result = toolHandler.executeAsync(call, nowMs)
+                            pendingVoiceLatencyStartMs = SystemClock.uptimeMillis()
+                            webSocketClient.sendToolResponse(result.toolResponseJson)
+                            Log.i(TAG, "Executed Live tool=${call.name} learned=${result.learnedGestureName ?: "-"}")
+                            if (call.name == "save_custom_gesture") {
+                                _liveSnapshot.update { it.copy(isWaitingForGestureAnswer = false) }
+                            }
                         }
+                    } finally {
+                        isExecutingToolCall = false
+                        socialCompanionEngine.recordAssistantOrToolActivity(SystemClock.uptimeMillis())
                     }
-                } finally {
-                    isExecutingToolCall = false
-                    socialCompanionEngine.recordAssistantOrToolActivity(SystemClock.uptimeMillis())
                 }
             }
             is LiveServerMessage.TurnComplete -> {

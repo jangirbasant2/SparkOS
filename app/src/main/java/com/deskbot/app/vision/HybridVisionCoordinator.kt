@@ -3,6 +3,7 @@ package com.deskbot.app.vision
 import android.os.SystemClock
 import android.util.Log
 import com.deskbot.app.vision.behavior.FacialBehaviorClassifier
+import com.deskbot.app.vision.behavior.UserActivityCueDetector
 import com.deskbot.app.vision.gestures.FingerGunDetector
 import com.deskbot.app.vision.gestures.GestureEvent
 import com.deskbot.app.vision.gestures.GestureMatch
@@ -33,6 +34,7 @@ class HybridVisionCoordinator(
     private val oneEuroHandFilter = OneEuroHandFilter()
     private val facialBehaviorClassifier = FacialBehaviorClassifier()
     private val fingerGunDetector = FingerGunDetector()
+    private val activityCueDetector = UserActivityCueDetector()
 
     private var latestFaces: List<FaceDetectionData> = emptyList()
     private var latestPoseTargets: List<FaceDetectionData> = emptyList()
@@ -53,6 +55,8 @@ class HybridVisionCoordinator(
     private var latestRecognizedFace = RecognizedFace()
     private var latestGesture: GestureMatch? = null
     private var latestFingerGunAimActive: Boolean = false
+    private var latestActivityCue = UserActivityCueDetector.ActivityCue.NONE
+    private var latestBlendshapes: Map<String, Float> = emptyMap()
 
     // FPS tracking across Face/Pose pipeline updates
     private var fpsWindowStartMs = 0L
@@ -82,9 +86,12 @@ class HybridVisionCoordinator(
             latestRecognizedFace = RecognizedFace()
             latestGesture = null
             latestFingerGunAimActive = false
+            latestActivityCue = UserActivityCueDetector.ActivityCue.NONE
+            latestBlendshapes = emptyMap()
             faceRecognitionTracker?.resetVotes()
             gestureRecognizerEngine?.resetTransientState()
             fingerGunDetector.reset()
+            activityCueDetector.reset()
             smoother.reset()
             oneEuroHandFilter.reset()
         }
@@ -240,6 +247,7 @@ class HybridVisionCoordinator(
                 if (chosenMode == TrackingMode.FACE) {
                     if (faceSequence != lastProcessedFaceSeq) {
                         lastProcessedFaceSeq = faceSequence
+                        latestBlendshapes = primaryRaw.blendshapes
                         latestBehavior = facialBehaviorClassifier.analyze(
                             blendshapes = primaryRaw.blendshapes,
                             innerLipRatio = primaryRaw.innerLipRatio,
@@ -255,6 +263,7 @@ class HybridVisionCoordinator(
                         ) ?: RecognizedFace()
                     }
                 } else {
+                    latestBlendshapes = emptyMap()
                     latestBehavior = facialBehaviorClassifier.reset()
                     latestRecognizedFace = faceRecognitionTracker?.update(
                         mode = TrackingMode.FULL_ROOM,
@@ -291,6 +300,15 @@ class HybridVisionCoordinator(
                 } else {
                     emptyList()
                 }
+                latestActivityCue = activityCueDetector.detect(
+                    mode = chosenMode,
+                    targetCenterX = primaryRaw.center.x,
+                    faceBox = primaryRaw.boundingBox,
+                    behavior = latestBehavior,
+                    blendshapes = latestBlendshapes,
+                    hands = smoothedHands,
+                    nowMs = nowMs
+                )
                 telemetry = smoothedTelemetry.copy(
                     faceLatencyMs = latestFaceLatencyMs,
                     handLatencyMs = latestHandLatencyMs,
@@ -301,7 +319,8 @@ class HybridVisionCoordinator(
                     handSummary = handSummary,
                     recognizedFace = latestRecognizedFace,
                     activeGesture = latestGesture,
-                    fingerGunAimActive = latestFingerGunAimActive
+                    fingerGunAimActive = latestFingerGunAimActive,
+                    activityHint = latestActivityCue.label
                 )
             } else {
                 val (heldTarget, heldTelemetry) = smoother.updateWithNoDetection(
@@ -312,10 +331,20 @@ class HybridVisionCoordinator(
                 )
                 if (heldTarget == null) {
                     lastTargetTemplate = null
+                    latestBlendshapes = emptyMap()
                     latestBehavior = facialBehaviorClassifier.reset()
                     latestRecognizedFace = RecognizedFace()
                     faceRecognitionTracker?.resetVotes()
                 }
+                latestActivityCue = activityCueDetector.detect(
+                    mode = TrackingMode.SEARCHING,
+                    targetCenterX = null,
+                    faceBox = null,
+                    behavior = latestBehavior,
+                    blendshapes = emptyMap(),
+                    hands = smoothedHands,
+                    nowMs = nowMs
+                )
                 resultFaces = if (heldTarget != null) listOf(heldTarget) else emptyList()
                 expressions = emptyList()
                 telemetry = heldTelemetry.copy(
@@ -328,7 +357,8 @@ class HybridVisionCoordinator(
                     handSummary = handSummary,
                     recognizedFace = latestRecognizedFace,
                     activeGesture = latestGesture,
-                    fingerGunAimActive = latestFingerGunAimActive
+                    fingerGunAimActive = latestFingerGunAimActive,
+                    activityHint = latestActivityCue.label
                 )
             }
 

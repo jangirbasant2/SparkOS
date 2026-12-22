@@ -1,10 +1,18 @@
 package com.deskbot.app.voice.bridge
 
+import com.deskbot.app.avatar.draw.EraseDrawingMode
+import com.deskbot.app.avatar.draw.SparkDrawingEngine
 import com.deskbot.app.avatar.engine.AvatarResolvedState
 import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.room.NotebookSection
+import com.deskbot.app.avatar.room.RoomActivityKind
+import com.deskbot.app.avatar.room.RoomLocationTarget
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.DisplayMode
+import com.deskbot.app.core.config.ResolvedAccentTheme
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
+import com.deskbot.app.web.WebLinkAnalyzer
+import kotlinx.coroutines.runBlocking
 import com.deskbot.app.memory.SparkMemoryManager
 import com.deskbot.app.vision.VisionResult
 import com.deskbot.app.vision.gestures.BuiltInGesture
@@ -99,6 +107,15 @@ class VoiceToolHandler(
     private val onShowMemoryNotebook: (String, NotebookSection) -> Boolean = { _, _ -> false },
     private val onCloseMemoryNotebook: () -> Boolean = { false },
     private val isInSparkRoomProvider: () -> Boolean = { false },
+    private val currentDisplayModeProvider: () -> DisplayMode = { DisplayMode.AVATAR },
+    private val onRoomMoveTo: (RoomLocationTarget, Float?, Float?) -> Pair<Float, Float>? = { _, _, _ -> null },
+    private val onRoomPerformActivity: (RoomActivityKind, Float?) -> Boolean = { _, _ -> false },
+    private val isAutonomousColorAllowed: () -> Boolean = { true },
+    private val activeAccentThemeProvider: () -> ResolvedAccentTheme = { ResolvedAccentTheme() },
+    private val onSetSparkColor: (ResolvedAccentTheme) -> Boolean = { false },
+    private val drawingEngine: SparkDrawingEngine? = null,
+    private val webLinkAnalyzer: WebLinkAnalyzer? = null,
+    private val onWebAnalyzeStatus: (String?) -> Unit = {},
     private val onVoiceEvent: (VoiceEvent) -> Unit = {}
 ) {
     data class ToolExecutionResult(
@@ -107,6 +124,27 @@ class VoiceToolHandler(
     )
 
     fun execute(call: LiveFunctionCall, nowMs: Long): ToolExecutionResult {
+        if (call.name == "analyze_website") {
+            return runBlocking { executeAsync(call, nowMs) }
+        }
+        return executeSync(call, nowMs)
+    }
+
+    suspend fun executeAsync(call: LiveFunctionCall, nowMs: Long): ToolExecutionResult {
+        if (call.name == "analyze_website") {
+            val responseObj = handleAnalyzeWebsite(call)
+            return ToolExecutionResult(
+                toolResponseJson = GeminiLiveProtocol.buildToolResponseJson(
+                    callId = call.id,
+                    name = call.name,
+                    responseJsonObject = responseObj
+                )
+            )
+        }
+        return executeSync(call, nowMs)
+    }
+
+    private fun executeSync(call: LiveFunctionCall, nowMs: Long): ToolExecutionResult {
         val responseObj = when (call.name) {
             "compose_face" -> handleComposeFace(call)
             "save_custom_gesture" -> handleSaveCustomGesture(call, nowMs)
@@ -114,6 +152,11 @@ class VoiceToolHandler(
             "list_known_gestures" -> handleListKnownGestures()
             "set_camera_preview_visible" -> handleSetPreviewVisible(call)
             "set_display_mode" -> handleSetDisplayMode(call)
+            "room_move_to" -> handleRoomMoveTo(call)
+            "room_perform_activity" -> handleRoomPerformActivity(call)
+            "set_spark_color" -> handleSetSparkColor(call)
+            "draw_on_screen" -> handleDrawOnScreen(call, nowMs)
+            "erase_drawing" -> handleEraseDrawing(call, nowMs)
             "show_memory_notebook" -> handleShowMemoryNotebook(call)
             "close_memory_notebook" -> handleCloseMemoryNotebook()
             "set_bot_emotion" -> handleSetBotEmotion(call)
@@ -275,6 +318,128 @@ class VoiceToolHandler(
             .put("facts_count", snapshot?.facts?.size ?: 0)
     }
 
+    private fun handleRoomMoveTo(call: LiveFunctionCall): JSONObject {
+        val rawLoc = argString(call, "location")
+        val target = RoomLocationTarget.fromNameOrAlias(rawLoc)
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown room location '$rawLoc'. Supported: DESK, STORAGE_SHELF, WASHROOM, OUTSIDE_DOOR, ROOM_CENTER, WINDOW, CUSTOM.")
+        val xNorm = argFloat(call, "x_norm")
+        val yNorm = argFloat(call, "y_norm")
+        val moved = onRoomMoveTo(target, xNorm, yNorm)
+        return if (moved != null) {
+            JSONObject()
+                .put("status", "ok")
+                .put("location", target.name)
+                .put("grid_x", moved.first.toDouble())
+                .put("grid_y", moved.second.toDouble())
+                .put("display_mode", currentDisplayModeProvider().name)
+        } else {
+            JSONObject().put("status", "error").put("message", "SparkRoomController unavailable.")
+        }
+    }
+
+    private fun handleRoomPerformActivity(call: LiveFunctionCall): JSONObject {
+        val rawAct = argString(call, "activity")
+        val kind = RoomActivityKind.fromNameOrAlias(rawAct)
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown room activity '$rawAct'.")
+        val dur = argFloat(call, "duration_sec")
+        val ok = onRoomPerformActivity(kind, dur)
+        return if (ok) {
+            JSONObject()
+                .put("status", "ok")
+                .put("activity", kind.name)
+                .put("display_mode", currentDisplayModeProvider().name)
+        } else {
+            JSONObject().put("status", "error").put("message", "SparkRoomController unavailable.")
+        }
+    }
+
+    private fun handleSetSparkColor(call: LiveFunctionCall): JSONObject {
+        if (!isAutonomousColorAllowed()) {
+            return JSONObject()
+                .put("status", "disabled")
+                .put("message", "Autonomous color changes are disabled in Spark Settings.")
+        }
+        val rawHex = argString(call, "hex_color")
+        val reason = argString(call, "mood_reason").ifBlank { "Mood shift" }
+        val resolved = AccentColorUtils.resolveFromHexOrAlias(rawHex, reason)
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Invalid hex color '$rawHex'. Pass a #RRGGBB hex string like #70E4FF.")
+        val ok = onSetSparkColor(resolved)
+        return JSONObject()
+            .put("status", if (ok) "ok" else "error")
+            .put("hex_color", resolved.hex)
+            .put("mood_reason", resolved.moodReason)
+    }
+
+    private suspend fun handleAnalyzeWebsite(call: LiveFunctionCall): JSONObject {
+        val url = argString(call, "url")
+        val focus = argString(call, "focus")
+        if (url.isBlank()) {
+            return JSONObject().put("status", "error").put("message", "URL cannot be empty.")
+        }
+        val analyzer = webLinkAnalyzer
+            ?: return JSONObject().put("status", "error").put("message", "WebLinkAnalyzer unavailable.")
+        return try {
+            val result = analyzer.analyzeUrl(
+                rawUrl = url,
+                focus = focus,
+                onStatus = { status -> onWebAnalyzeStatus(status) }
+            )
+            result.toPromptJson()
+        } finally {
+            onWebAnalyzeStatus(null)
+        }
+    }
+
+    private fun handleDrawOnScreen(call: LiveFunctionCall, nowMs: Long): JSONObject {
+        val engine = drawingEngine
+            ?: return JSONObject().put("status", "error").put("message", "SparkDrawingEngine unavailable.")
+        val title = argString(call, "title").ifBlank { "Spark Sketch" }
+        val strokesJson = argString(call, "strokes_json")
+        val colorHex = argString(call, "color_hex").takeIf { it.isNotBlank() }
+        val clearPrev = argBoolean(call, "clear_previous", defaultValue = true)
+        val defaultColor = activeAccentThemeProvider().primaryArgb
+
+        val res = engine.drawFromJson(
+            title = title,
+            strokesJson = strokesJson,
+            colorHex = colorHex,
+            defaultAccentArgb = defaultColor,
+            clearPrevious = clearPrev,
+            nowMs = nowMs
+        )
+        return res.fold(
+            onSuccess = { count ->
+                JSONObject()
+                    .put("status", "ok")
+                    .put("title", title)
+                    .put("stroke_count", count)
+                    .put("used_accent_color", colorHex ?: activeAccentThemeProvider().hex)
+            },
+            onFailure = { ex ->
+                JSONObject()
+                    .put("status", "error")
+                    .put("message", ex.message ?: "Failed to parse strokes_json.")
+            }
+        )
+    }
+
+    private fun handleEraseDrawing(call: LiveFunctionCall, nowMs: Long): JSONObject {
+        val engine = drawingEngine
+            ?: return JSONObject().put("status", "error").put("message", "SparkDrawingEngine unavailable.")
+        val mode = EraseDrawingMode.fromNameOrAlias(argString(call, "mode"))
+        val remaining = engine.erase(mode, nowMs)
+        return JSONObject()
+            .put("status", "ok")
+            .put("mode", mode.name)
+            .put("remaining_strokes", remaining)
+    }
+
     private fun handleCloseMemoryNotebook(): JSONObject {
         val ok = onCloseMemoryNotebook()
         return JSONObject()
@@ -314,10 +479,17 @@ class VoiceToolHandler(
         val vision = visionStateProvider()
         val t = vision.telemetry
         val avatar = avatarStateProvider()
+        val theme = activeAccentThemeProvider()
+        val personName = if (t.recognizedFace.isOwnerBasant) "Basant" else t.recognizedFace.displayLabel
         val json = JSONObject()
             .put("tracking_mode", t.trackingMode.hudLabel)
             .put("recognized_user", t.recognizedFace.displayLabel)
+            .put("recognized_person", personName)
+            .put("owner_is_basant", t.recognizedFace.isOwnerBasant)
             .put("is_known_user", t.recognizedFace.isKnown)
+            .put("activity_hint", t.activityHint)
+            .put("current_display_mode", currentDisplayModeProvider().name)
+            .put("active_spark_color", theme.hex)
             .put("sustained_emotion", t.faceBehavior.sustainedEmotion.name)
             .put("instant_emotion", t.faceBehavior.instantEmotion.name)
             .put("expression", t.faceBehavior.expression.name)

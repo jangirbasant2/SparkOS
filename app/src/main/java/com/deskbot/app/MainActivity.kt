@@ -113,6 +113,10 @@ class MainActivity : ComponentActivity() {
                         onSelectNotebookSection = viewModel::selectNotebookSection,
                         onTurnNotebookPage = viewModel::turnNotebookPage,
                         onPutNotebookAway = viewModel::putNotebookAway,
+                        onStepDrawingFrame = viewModel::stepDrawingFrame,
+                        onClearDrawing = viewModel::clearDrawing,
+                        onSubmitWebsiteLink = viewModel::submitWebsiteLink,
+                        onDismissWebSummary = viewModel::dismissWebSummaryMessage,
                         onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO, openFreeMix = false) },
                         onMinimize = viewModel::toggleMinimize,
                         onToggleLiveVoice = { viewModel.onToggleLiveVoice(::requestMicrophonePermission) },
@@ -136,6 +140,10 @@ class MainActivity : ComponentActivity() {
                         onSelectDisplayMode = viewModel::setDisplayMode,
                         onSelectAutoEnterRoomIdle = viewModel::setAutoEnterRoomIdle,
                         onTestMemoryNotebook = viewModel::testMemoryNotebookAnimation,
+                        onToggleAllowAutonomousColors = viewModel::setAllowAutonomousColors,
+                        onResetCustomAccentColor = viewModel::resetCustomAccentColor,
+                        onToggleMirrorUserActivities = viewModel::setMirrorUserActivitiesInRoom,
+                        onSubmitWebsiteLink = viewModel::submitWebsiteLink,
                         onSelectAvatarPalette = viewModel::setAvatarPalette,
                         onToggleRetroPixelGrid = viewModel::setRetroPixelGridEffect,
                         onToggleFollowFaceOnScreen = viewModel::setFollowFaceOnScreen,
@@ -218,6 +226,17 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShortcutExtras(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            val urlToken = Regex("""https?://\S+|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:/\S*)?""")
+                .find(sharedText)
+                ?.value
+                ?: sharedText.trim()
+            if (urlToken.isNotBlank()) {
+                viewModel.submitWebsiteLink(urlToken)
+            }
+        }
         val rawMode = intent.getStringExtra("spark_display_mode")
         if (!rawMode.isNullOrBlank()) {
             intent.removeExtra("spark_display_mode")

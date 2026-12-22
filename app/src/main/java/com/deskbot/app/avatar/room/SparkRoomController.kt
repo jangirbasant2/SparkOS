@@ -116,6 +116,34 @@ class SparkRoomController(
         }
     }
 
+    fun moveToLocation(
+        location: RoomLocationTarget,
+        xNorm: Float? = null,
+        yNorm: Float? = null,
+        holdDurationSec: Float = 10f,
+        nowMs: Long = clockUptimeMs()
+    ): Pair<Float, Float> {
+        return stateMachine.moveToLocation(
+            location = location,
+            xNorm = xNorm,
+            yNorm = yNorm,
+            holdDurationSec = holdDurationSec,
+            nowMs = nowMs
+        )
+    }
+
+    fun performActivity(
+        activity: RoomActivityKind,
+        durationSec: Float? = null,
+        nowMs: Long = clockUptimeMs()
+    ) {
+        stateMachine.performActivity(
+            kind = activity,
+            durationSec = durationSec,
+            nowMs = nowMs
+        )
+    }
+
     fun selectNotebookSection(section: NotebookSection, nowMs: Long = clockUptimeMs()) {
         synchronized(lock) {
             stateMachine.touchNotebookInteraction(nowMs)

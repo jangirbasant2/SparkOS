@@ -32,12 +32,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
@@ -81,10 +83,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.deskbot.app.avatar.draw.SparkDrawingLayer
 import com.deskbot.app.avatar.engine.PixelFaceCanvas
 import com.deskbot.app.avatar.room.NotebookSection
 import com.deskbot.app.avatar.room.SparkRoomCanvas
-import com.deskbot.app.avatar.room.memory.MemoryNotebookOverlay
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.CameraLens
 import com.deskbot.app.core.config.DisplayMode
@@ -120,6 +122,10 @@ fun MainHudScreen(
     onSelectNotebookSection: (NotebookSection) -> Unit,
     onTurnNotebookPage: (Int) -> Unit,
     onPutNotebookAway: () -> Unit,
+    onStepDrawingFrame: (Long) -> Unit,
+    onClearDrawing: () -> Unit,
+    onSubmitWebsiteLink: (String, String) -> Unit,
+    onDismissWebSummary: () -> Unit,
     onOpenPixelStudio: () -> Unit,
     onMinimize: () -> Unit,
     onToggleLiveVoice: () -> Unit,
@@ -140,6 +146,8 @@ fun MainHudScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showEnrollDialog by remember { mutableStateOf(false) }
     var enrollNameDraft by remember { mutableStateOf("") }
+    var showSendLinkDialog by remember { mutableStateOf(false) }
+    var linkUrlDraft by remember { mutableStateOf("") }
     var pendingTeachSignature by remember { mutableStateOf<GestureFeatureVector?>(null) }
     var teachGestureNameDraft by remember { mutableStateOf("") }
 
@@ -155,7 +163,9 @@ fun MainHudScreen(
         uiState.showVoiceMissingKeyBanner ||
         uiState.showOverlayPermissionBanner ||
         uiState.voiceLive.errorMessage != null ||
+        uiState.webAnalyzeStatus != null ||
         showEnrollDialog ||
+        showSendLinkDialog ||
         pendingTeachSignature != null
 
     LaunchedEffect(lastTouchUptimeMs, forceKeepChrome, displayMode) {
@@ -202,25 +212,14 @@ fun MainHudScreen(
                         blinkProgress = uiState.avatarState.blinkProgress,
                         palette = uiState.settings.avatarPalette,
                         retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        accentTheme = uiState.activeAccentTheme,
                         onFrameTick = { nowMs ->
                             onStepAvatarFrame(nowMs)
                             onStepRoomFrame(nowMs)
                         },
                         onStorageShelfTapped = onRoomStorageShelfTapped,
+                        onDeskNotebookTapped = onPutNotebookAway,
                         onRoomTapped = onRoomScreenTapped
-                    )
-                    MemoryNotebookOverlay(
-                        notebookState = uiState.notebookUiState,
-                        palette = uiState.settings.avatarPalette,
-                        onSelectSection = onSelectNotebookSection,
-                        onPrevPage = { onTurnNotebookPage(-1) },
-                        onNextPage = { onTurnNotebookPage(1) },
-                        onPutAway = onPutNotebookAway,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .safeDrawingPadding()
-                            .padding(start = 16.dp, end = 72.dp, bottom = 8.dp)
-                            .zIndex(2f)
                     )
                 }
             } else {
@@ -236,6 +235,7 @@ fun MainHudScreen(
                         palette = uiState.settings.avatarPalette,
                         retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
                         customPack = uiState.customPixelPack,
+                        accentTheme = uiState.activeAccentTheme,
                         onFrameTick = onStepAvatarFrame
                     )
                 }
@@ -262,7 +262,7 @@ fun MainHudScreen(
                     .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
                     .size(width = 208.dp, height = 117.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .border(1.5.dp, Color(uiState.settings.avatarPalette.primaryArgb), RoundedCornerShape(12.dp))
+                    .border(1.5.dp, Color(uiState.activeAccentTheme.primaryArgb), RoundedCornerShape(12.dp))
                     .zIndex(2f)
                     .pointerInput(Unit) {
                         detectDragGestures { change, dragAmount ->
@@ -300,25 +300,14 @@ fun MainHudScreen(
                         blinkProgress = uiState.avatarState.blinkProgress,
                         palette = uiState.settings.avatarPalette,
                         retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        accentTheme = uiState.activeAccentTheme,
                         onFrameTick = { nowMs ->
                             onStepAvatarFrame(nowMs)
                             onStepRoomFrame(nowMs)
                         },
                         onStorageShelfTapped = onRoomStorageShelfTapped,
+                        onDeskNotebookTapped = onPutNotebookAway,
                         onRoomTapped = onRoomScreenTapped
-                    )
-                    MemoryNotebookOverlay(
-                        notebookState = uiState.notebookUiState,
-                        palette = uiState.settings.avatarPalette,
-                        onSelectSection = onSelectNotebookSection,
-                        onPrevPage = { onTurnNotebookPage(-1) },
-                        onNextPage = { onTurnNotebookPage(1) },
-                        onPutAway = onPutNotebookAway,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .safeDrawingPadding()
-                            .padding(start = 16.dp, end = 72.dp, bottom = 8.dp)
-                            .zIndex(2f)
                     )
                 }
             } else if (displayMode == DisplayMode.AVATAR || displayMode == DisplayMode.AVATAR_PIP) {
@@ -334,10 +323,20 @@ fun MainHudScreen(
                         palette = uiState.settings.avatarPalette,
                         retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
                         customPack = uiState.customPixelPack,
+                        accentTheme = uiState.activeAccentTheme,
                         onFrameTick = onStepAvatarFrame
                     )
                 }
             }
+        }
+
+        // Transparent, touch-safe animated vector drawing canvas over AVATAR and SPARK_ROOM
+        if (displayMode != DisplayMode.CAMERA_DEBUG && uiState.drawingState.strokes.isNotEmpty()) {
+            SparkDrawingLayer(
+                drawingState = uiState.drawingState,
+                onFrameTick = onStepDrawingFrame,
+                modifier = Modifier.zIndex(2f)
+            )
         }
 
         // Top-left status badge + Phase 2–3 expression, identity, gesture & hand readout bar
@@ -389,6 +388,7 @@ fun MainHudScreen(
         // Top-center active face enrollment progress banner OR Phone Control 2.5s toast
         val enroll = uiState.enrollmentState
         val actionToast = uiState.phoneActionToast
+        val webStatus = uiState.webAnalyzeStatus ?: uiState.lastWebSummaryMessage
         if (enroll.isActive || (enroll.capturedSamples >= enroll.requiredSamples && enroll.targetName.isNotEmpty())) {
             EnrollmentStatusBanner(
                 state = enroll,
@@ -397,6 +397,19 @@ fun MainHudScreen(
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
                     .padding(top = 14.dp)
+                    .zIndex(4f)
+            )
+        } else if (webStatus != null) {
+            VoiceActionBanner(
+                message = webStatus,
+                showSettingsShortcut = false,
+                shortcutLabel = "",
+                onOpenSettings = {},
+                onDismiss = onDismissWebSummary,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 14.dp, start = 20.dp, end = 90.dp)
                     .zIndex(4f)
             )
         } else if (actionToast != null) {
@@ -549,6 +562,12 @@ fun MainHudScreen(
                 onToggleVoiceMute = onToggleVoiceMute,
                 onOpenSettings = onOpenSettings,
                 onOpenPixelStudio = onOpenPixelStudio,
+                onSendLinkClick = {
+                    linkUrlDraft = ""
+                    showSendLinkDialog = true
+                },
+                hasActiveDrawing = uiState.drawingState.strokes.isNotEmpty(),
+                onClearDrawing = onClearDrawing,
                 onMinimize = onMinimize,
                 onSwitchCamera = onSwitchCamera,
                 onCycleDisplayMode = onTogglePreview,
@@ -558,6 +577,59 @@ fun MainHudScreen(
                 }
             )
         }
+    }
+
+    if (showSendLinkDialog) {
+        AlertDialog(
+            onDismissRequest = { showSendLinkDialog = false },
+            containerColor = DeskBotColors.SurfaceDark,
+            title = {
+                Text("SEND LINK TO SPARK", style = MaterialTheme.typography.titleMedium, color = Color(uiState.activeAccentTheme.primaryArgb))
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paste any website or portfolio domain (e.g. allbasant.tech). Spark will render it with headless Chromium and deliver a direct critique.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeskBotColors.TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = linkUrlDraft,
+                        onValueChange = { linkUrlDraft = it },
+                        singleLine = true,
+                        label = { Text("URL / Domain") },
+                        placeholder = { Text("https://allbasant.tech") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(uiState.activeAccentTheme.primaryArgb),
+                            unfocusedBorderColor = DeskBotColors.BorderSubtle,
+                            focusedLabelColor = Color(uiState.activeAccentTheme.primaryArgb),
+                            cursorColor = Color(uiState.activeAccentTheme.primaryArgb)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSubmitWebsiteLink(linkUrlDraft, "full honest critique")
+                        showSendLinkDialog = false
+                    },
+                    enabled = linkUrlDraft.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(uiState.activeAccentTheme.primaryArgb),
+                        contentColor = DeskBotColors.BlackVoid
+                    )
+                ) {
+                    Text("Analyze", color = Color.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSendLinkDialog = false }) {
+                    Text("Cancel", color = DeskBotColors.TextSecondary)
+                }
+            }
+        )
     }
 
     if (showEnrollDialog) {
@@ -739,7 +811,7 @@ private fun HudTopStatusBar(
                 .background(statusDotColor)
         )
         Text(
-            text = "SPARK PH.5.6",
+            text = "SPARK PH.5.7",
             style = MaterialTheme.typography.labelMedium,
             color = DeskBotColors.TextPrimary
         )
@@ -1166,6 +1238,9 @@ private fun FloatingControlRail(
     onToggleVoiceMute: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPixelStudio: () -> Unit,
+    onSendLinkClick: () -> Unit,
+    hasActiveDrawing: Boolean,
+    onClearDrawing: () -> Unit,
     onMinimize: () -> Unit,
     onSwitchCamera: () -> Unit,
     onCycleDisplayMode: () -> Unit,
@@ -1214,6 +1289,20 @@ private fun FloatingControlRail(
             highlighted = false,
             onClick = onOpenPixelStudio
         )
+        HudRailButton(
+            icon = Icons.Filled.Link,
+            label = "LINK",
+            highlighted = false,
+            onClick = onSendLinkClick
+        )
+        if (hasActiveDrawing) {
+            HudRailButton(
+                icon = Icons.Filled.Clear,
+                label = "SKETCH",
+                highlighted = true,
+                onClick = onClearDrawing
+            )
+        }
         HudRailButton(
             icon = Icons.Filled.Cameraswitch,
             label = activeLens.displayLabel,

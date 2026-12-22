@@ -22,7 +22,9 @@ import com.deskbot.app.avatar.engine.EyePrimitive
 import com.deskbot.app.avatar.engine.FaceEffectPrimitive
 import com.deskbot.app.avatar.engine.MouthPrimitive
 import com.deskbot.app.avatar.engine.MouthShape
+import com.deskbot.app.core.config.AccentColorUtils
 import com.deskbot.app.core.config.AvatarPalette
+import com.deskbot.app.core.config.ResolvedAccentTheme
 import com.deskbot.app.vision.gestures.FingerGunTarget
 import kotlin.math.abs
 import kotlin.math.floor
@@ -46,8 +48,10 @@ fun SparkRoomCanvas(
     blinkProgress: Float,
     palette: AvatarPalette,
     retroPixelGridEffect: Boolean,
+    accentTheme: ResolvedAccentTheme = AccentColorUtils.fromPalette(palette),
     onFrameTick: (Long) -> Unit,
     onStorageShelfTapped: () -> Unit,
+    onDeskNotebookTapped: () -> Unit = {},
     onRoomTapped: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -62,10 +66,10 @@ fun SparkRoomCanvas(
         }
     }
 
-    val primaryColor = Color(palette.primaryArgb)
-    val secondaryColor = Color(palette.secondaryArgb)
-    val accentColor = Color(palette.accentArgb)
-    val blushColor = Color(palette.blushArgb)
+    val primaryColor = Color(accentTheme.primaryArgb)
+    val secondaryColor = Color(accentTheme.secondaryArgb)
+    val accentColor = Color(accentTheme.accentArgb)
+    val blushColor = Color(accentTheme.blushArgb)
 
     // Cozy high-contrast dark studio palette anchored in OLED black & warm charcoal wood
     val ceilingTrim = Color(0xFF0A0D10)
@@ -110,6 +114,8 @@ fun SparkRoomCanvas(
                     val gy = ((tap.y - originY) / cellPx).toInt()
                     if (gx in 49..110 && gy in 5..41) {
                         onStorageShelfTapped()
+                    } else if (roomSnapshot.notebookSequence == NotebookSequenceState.NOTEBOOK_OPEN && gx in 64..96 && gy in 58..69) {
+                        onDeskNotebookTapped()
                     } else {
                         onRoomTapped()
                     }
@@ -215,11 +221,12 @@ fun SparkRoomCanvas(
             rect(doorX, doorY, doorW, doorH, metalLight)
             rect(doorX + 1, doorY + 1, doorW - 2, doorH - 1, Color(0xFF171F26))
 
-            // Tiny status indicator LED centered above doorframe
-            val ledColor = if (roomSnapshot.washroomDoorOpenProgress > 0.1f) {
-                primaryColor
-            } else {
-                Color(0xFF00C4D4).copy(alpha = 0.72f)
+            // Tiny status indicator LED centered above doorframe (pulses bright when occupied!)
+            val ledPulse = ((animTimeMs / 380L) % 2L) == 0L
+            val ledColor = when {
+                roomSnapshot.isInsideWashroom -> if (ledPulse) primaryColor else accentColor
+                roomSnapshot.washroomDoorOpenProgress > 0.1f -> primaryColor
+                else -> Color(0xFF00C4D4).copy(alpha = 0.72f)
             }
             rect(doorX + 8, doorY - 4, 3, 2, metalDark)
             px(doorX + 9, doorY - 3, ledColor)
@@ -351,14 +358,11 @@ fun SparkRoomCanvas(
             rect(dx + 2, 44, dw - 4, 3, woodLight)
             rect(dx + 3, 45, dw - 6, 1, accentColor.copy(alpha = 0.55f))
 
-            // Solid exterior door frame & door panel
+            // Exterior door frame & sliding door panel
             rect(dx, dy, dw, dh, woodHighlight)
-            rect(dx + 2, dy + 2, dw - 4, dh - 2, woodDark)
-            rect(dx + 3, dy + 3, dw - 6, dh - 3, woodMid)
+            rect(dx + 2, dy + 2, dw - 4, dh - 2, Color(0xFF0A0F14))
 
-            // Upper 4-pane window tint shifting smoothly with time of day!
-            val winX = dx + 5
-            val winY = dy + 5
+            val outOpenCols = (roomSnapshot.outsideDoorOpenProgress * 10f).roundToInt().coerceIn(0, 11)
             val (skyTop, skyBot, showStars, sunRayColor) = when (roomSnapshot.timeOfDay) {
                 RoomTimeOfDay.MORNING -> Quad(
                     Color(0xFF5FA8D3), Color(0xFFF6B08E), false, Color(0xFFFFD8A6).copy(alpha = 0.06f)
@@ -373,17 +377,32 @@ fun SparkRoomCanvas(
                     Color(0xFF0A1026), Color(0xFF152242), true, Color.Transparent
                 )
             }
-            rect(winX, winY, 12, 4, skyTop)
-            rect(winX, winY + 4, 12, 4, skyBot)
-            if (showStars) {
-                val twinkle = ((animTimeMs / 650L) % 2L) == 0L
-                px(winX + 2, winY + 2, secondaryColor.copy(alpha = if (twinkle) 0.9f else 0.4f))
-                px(winX + 9, winY + 1, secondaryColor.copy(alpha = if (twinkle) 0.5f else 0.95f))
-                px(winX + 7, winY + 5, secondaryColor.copy(alpha = 0.7f))
+            if (outOpenCols > 0) {
+                rect(dx + dw - 2 - outOpenCols, dy + 2, outOpenCols, (dh - 2) / 2, skyTop)
+                rect(dx + dw - 2 - outOpenCols, dy + 2 + (dh - 2) / 2, outOpenCols, dh - 2 - (dh - 2) / 2, skyBot)
             }
-            // Window mullions (crossbar)
-            rect(winX + 5, winY, 2, 8, woodLight)
-            rect(winX, winY + 3, 12, 1, woodLight)
+
+            // Door leaf surface (shifts left cleanly when opening)
+            val outLeafW = (dw - 4 - outOpenCols).coerceAtLeast(6)
+            rect(dx + 2, dy + 2, outLeafW, dh - 2, woodDark)
+            rect(dx + 3, dy + 3, (outLeafW - 2).coerceAtLeast(4), dh - 3, woodMid)
+
+            // Upper 4-pane window tint shifting smoothly with time of day!
+            val winX = dx + 5
+            val winY = dy + 5
+            if (outLeafW >= 14) {
+                rect(winX, winY, 12, 4, skyTop)
+                rect(winX, winY + 4, 12, 4, skyBot)
+                if (showStars) {
+                    val twinkle = ((animTimeMs / 650L) % 2L) == 0L
+                    px(winX + 2, winY + 2, secondaryColor.copy(alpha = if (twinkle) 0.9f else 0.4f))
+                    px(winX + 9, winY + 1, secondaryColor.copy(alpha = if (twinkle) 0.5f else 0.95f))
+                    px(winX + 7, winY + 5, secondaryColor.copy(alpha = 0.7f))
+                }
+                // Window mullions (crossbar)
+                rect(winX + 5, winY, 2, 8, woodLight)
+                rect(winX, winY + 3, 12, 1, woodLight)
+            }
 
             // Subtle floor window light cast during daytime
             if (sunRayColor != Color.Transparent) {
@@ -391,9 +410,11 @@ fun SparkRoomCanvas(
             }
 
             // Lower door recessed molding + lever handle
-            rect(dx + 5, dy + 17, 12, 10, woodDark)
-            rect(dx + 6, dy + 18, 10, 8, woodMid)
-            rect(dx + 3, dy + 15, 3, 1, Color(0xFFE0B458))
+            if (outLeafW >= 14) {
+                rect(dx + 5, dy + 17, 12, 10, woodDark)
+                rect(dx + 6, dy + 18, 10, 8, woodMid)
+            }
+            rect(dx + 3, dy + 15, 2, 1, Color(0xFFE0B458))
         }
 
         // Desk back chair cushion peeking behind Spark (`x = 73..87, y = 49..59`)
@@ -402,6 +423,7 @@ fun SparkRoomCanvas(
 
         // Helper to draw Spark sprite cleanly in right Z-order relative to the center desk
         fun drawSparkAgent() {
+            if (roomSnapshot.isInsideWashroom) return
             drawPixelSparkCharacter(
                 footX = roomSnapshot.sparkX.roundToInt(),
                 footY = roomSnapshot.sparkY.roundToInt(),
@@ -464,16 +486,20 @@ fun SparkRoomCanvas(
                 rect(55, 55, 8, 6, primaryColor.copy(alpha = 0.14f * roomSnapshot.lampBrightness))
             }
 
-            // Left Edge Prop 2: Cozy Coffee Mug (`x = 61..65, y = 61..65`)
-            rect(61, 62, 4, 3, secondaryColor)
-            px(65, 63, secondaryColor)
-            rect(62, 62, 2, 1, woodDark)
-            if (roomSnapshot.activity != RoomAgentActivity.SLEEPING_AT_DESK) {
-                val steamRise = ((animTimeMs / 480L) % 3L).toInt()
-                px(62 + (steamRise % 2), 60 - steamRise, secondaryColor.copy(alpha = 0.38f))
+            // Left Edge Prop 2: Cozy Coffee Mug (lifts off desk when DRINK_COFFEE is active!)
+            if (roomSnapshot.deskActivity != RoomActivityKind.DRINK_COFFEE) {
+                rect(61, 62, 4, 3, secondaryColor)
+                px(65, 63, secondaryColor)
+                rect(62, 62, 2, 1, woodDark)
+                if (roomSnapshot.activity != RoomAgentActivity.SLEEPING_AT_DESK) {
+                    val steamRise = ((animTimeMs / 480L) % 3L).toInt()
+                    px(62 + (steamRise % 2), 60 - steamRise, secondaryColor.copy(alpha = 0.38f))
+                }
+            } else {
+                rect(61, 63, 4, 2, woodDark)
             }
 
-            // Right Edge Prop: Tiny Potted Plant (`x = 97..106, y = 54..65`)
+            // Right Edge Prop: Tiny Potted Plant (`x = 97..106, y = 54..65`) + Sparkle on WATER_PLANT!
             rect(99, 61, 6, 4, plantPot)
             rect(98, 60, 8, 2, plantPotShade)
             px(101, 58, plantLeaf)
@@ -481,6 +507,42 @@ fun SparkRoomCanvas(
             rect(99, 57, 2, 2, plantLeaf)
             rect(103, 56, 3, 2, plantLeafBright)
             px(101, 55, plantLeafBright)
+
+            if (roomSnapshot.plantSparkleActive) {
+                val dropPhase = ((animTimeMs / 180L) % 3L).toInt()
+                val sparkPhase = ((animTimeMs / 240L) % 2L) == 0L
+                val waterCyan = Color(0xFF4CE8FF)
+                px(100, 56 + dropPhase, waterCyan)
+                px(102, 57 + ((dropPhase + 1) % 3), waterCyan.copy(alpha = 0.85f))
+                val spColor = if (sparkPhase) primaryColor else secondaryColor
+                px(104, 52, spColor)
+                px(103, 53, plantLeafBright)
+                px(105, 53, spColor)
+                px(104, 54, primaryColor)
+            }
+
+            // Center Desk Tabletop Activity Props (Laptop, Snack Bowl, Water Coaster)
+            when (roomSnapshot.deskActivity) {
+                RoomActivityKind.WORK_LAPTOP -> {
+                    val lx = 72
+                    val ly = 58
+                    rect(lx, ly + 5, 16, 3, metalMid)
+                    rect(lx + 1, ly + 6, 14, 1, metalLight)
+                    rect(lx + 2, ly, 12, 5, metalDark)
+                    val screenPulse = ((animTimeMs / 420L) % 2L) == 0L
+                    rect(lx + 3, ly + 1, 10, 3, if (screenPulse) primaryColor.copy(alpha = 0.45f) else accentColor.copy(alpha = 0.38f))
+                    px(lx + 7, ly + 2, secondaryColor.copy(alpha = 0.85f))
+                }
+                RoomActivityKind.EAT_SNACK -> {
+                    rect(75, 62, 8, 3, metalLight)
+                    rect(76, 61, 6, 2, Color(0xFFFFB84D))
+                    px(78, 61, blushColor)
+                }
+                RoomActivityKind.DRINK_WATER -> {
+                    rect(75, 63, 4, 2, woodDark)
+                }
+                else -> Unit
+            }
         }
 
         // If Spark is walking in front of the desk, layer in front cleanly
@@ -489,23 +551,29 @@ fun SparkRoomCanvas(
         }
 
         // =========================================================================
-        // LAYER 4: TABLETOP PIXEL MEMORY NOTEBOOK + SLEEP Zzz PARTICLES + VIGNETTE
+        // LAYER 4: PRIVATE ANIMATED DESK NOTEBOOK (NO READABLE TEXT) + Zzz PARTICLES
         // =========================================================================
         if (!roomSnapshot.carryingNotebook && roomSnapshot.notebookOpenFraction > 0.02f) {
             val openFrac = roomSnapshot.notebookOpenFraction.coerceIn(0f, 1f)
-            val halfSpread = (2 + (openFrac * 7f).roundToInt()).coerceIn(2, 9)
+            val halfSpread = (3 + (openFrac * 10f).roundToInt()).coerceIn(3, 13)
             val cx = 80
-            val ny = 62
-            // Outer leather/accent cover
-            rect(cx - halfSpread - 1, ny, halfSpread * 2 + 2, 5, woodDark)
-            // Crisp crisp white left & right pages + center spine
-            rect(cx - halfSpread, ny + 1, halfSpread - 1, 3, secondaryColor)
-            rect(cx + 1, ny + 1, halfSpread - 1, 3, secondaryColor)
-            rect(cx, ny, 1, 5, primaryColor)
+            val ny = 60
+            rect(cx - halfSpread - 1, ny, halfSpread * 2 + 2, 7, woodDark)
+            // Abstract cream/white pages with animated page flutter & unreadable ink bars only
+            rect(cx - halfSpread, ny + 1, halfSpread - 1, 5, Color(0xFFF3F6F9))
+            rect(cx + 1, ny + 1, halfSpread - 1, 5, Color(0xFFE7EDF3))
+            rect(cx, ny, 1, 7, primaryColor)
             if (openFrac > 0.5f) {
-                // Tiny pixel ink lines
-                rect(cx - halfSpread + 1, ny + 2, (halfSpread - 3).coerceAtLeast(1), 1, metalDark)
-                rect(cx + 2, ny + 2, (halfSpread - 3).coerceAtLeast(1), 1, primaryColor)
+                val flipPhase = ((animTimeMs / 320L) % 4L).toInt()
+                rect(cx - halfSpread + 2, ny + 2, (halfSpread - 4).coerceAtLeast(2), 1, metalLight)
+                rect(cx - halfSpread + 2, ny + 4, (halfSpread - 5).coerceAtLeast(2), 1, primaryColor.copy(alpha = 0.75f))
+                rect(cx + 2, ny + 2, (halfSpread - 4).coerceAtLeast(2), 1, metalMid)
+                rect(cx + 2, ny + 4, (halfSpread - 5).coerceAtLeast(2), 1, accentColor)
+                if (flipPhase == 1) {
+                    rect(cx + 1, ny, halfSpread / 2, 6, secondaryColor)
+                } else if (flipPhase == 2) {
+                    rect(cx - halfSpread / 2, ny, halfSpread / 2, 6, secondaryColor)
+                }
             }
         }
 
@@ -581,22 +649,60 @@ private fun drawPixelSparkCharacter(
     // Tiny chest core LED synced to palette
     drawRect(footX - 1, torsoY + 2, 2, 1, primaryColor.copy(alpha = 0.85f))
 
-    // Articulated side arms (adjusted when carrying notebook or idling at desk!)
+    // Articulated side arms + Phase 5.7 Activity Props (Phone, Laptop typing, Eat, Water, Coffee, Watering Can)
     val leftArmDy = if (snapshot.isWalking && snapshot.walkCyclePhase == 3) -1 else 0
     val rightArmDy = when {
-        snapshot.deskIdleAction == DeskIdleAction.TYPING && ((animTimeMs / 180L) % 2L == 0L) -> -1
+        (snapshot.deskActivity == RoomActivityKind.WORK_LAPTOP ||
+            snapshot.deskIdleAction == DeskIdleAction.TYPING) && ((animTimeMs / 170L) % 2L == 0L) -> -1
         snapshot.isWalking && snapshot.walkCyclePhase == 1 -> -1
         else -> 0
     }
-    if (snapshot.carryingNotebook) {
-        // Arms reach slightly forward holding the pixel notebook
-        drawRect(footX - 7, torsoY + 1, 2, 3, chassisLight)
-        drawRect(footX + 5, torsoY + 1, 2, 3, chassisLight)
-    } else {
-        drawRect(footX - 8, torsoY + 1 + leftArmDy, 2, 4, chassisLight)
-        drawRect(footX + 6, torsoY + 1 + rightArmDy, 2, 4, chassisLight)
-        if (snapshot.deskIdleAction == DeskIdleAction.SIPPING_MUG) {
-            drawRect(footX - 10, torsoY, 3, 3, secondaryColor)
+    val sipLift = ((animTimeMs / 650L) % 2L).toInt()
+    when {
+        snapshot.carryingNotebook -> {
+            drawRect(footX - 7, torsoY + 1, 2, 3, chassisLight)
+            drawRect(footX + 5, torsoY + 1, 2, 3, chassisLight)
+        }
+        snapshot.deskActivity == RoomActivityKind.USE_PHONE -> {
+            drawRect(footX - 6, torsoY + 1, 2, 3, chassisLight)
+            drawRect(footX + 4, torsoY + 1, 2, 3, chassisLight)
+            drawRect(footX - 3, torsoY - 1, 6, 5, chassisDark)
+            val scrollBar = ((animTimeMs / 300L) % 3L).toInt()
+            drawRect(footX - 2, torsoY, 4, 3, Color(0xFF15384B))
+            drawRect(footX - 2, torsoY + scrollBar, 3, 1, primaryColor)
+        }
+        snapshot.deskActivity == RoomActivityKind.DRINK_COFFEE -> {
+            drawRect(footX - 8, torsoY, 2, 3, chassisLight)
+            drawRect(footX + 6, torsoY + 1, 2, 4, chassisLight)
+            val mugY = torsoY - 2 - sipLift
+            drawRect(footX - 10, mugY, 4, 3, secondaryColor)
+            drawPx(footX - 11, mugY + 1, secondaryColor)
+            drawPx(footX - 9, mugY - 2, secondaryColor.copy(alpha = 0.5f))
+        }
+        snapshot.deskActivity == RoomActivityKind.DRINK_WATER -> {
+            drawRect(footX + 6, torsoY - sipLift, 2, 3, chassisLight)
+            drawRect(footX - 8, torsoY + 1, 2, 4, chassisLight)
+            val cupY = torsoY - 2 - sipLift
+            drawRect(footX + 7, cupY, 3, 4, Color(0xFF5EE8FF))
+            drawRect(footX + 7, cupY, 3, 1, secondaryColor)
+        }
+        snapshot.deskActivity == RoomActivityKind.EAT_SNACK -> {
+            drawRect(footX - 8, torsoY + 1, 2, 4, chassisLight)
+            drawRect(footX + 6, torsoY - sipLift, 2, 3, chassisLight)
+            drawRect(footX + 6, torsoY - 2 - sipLift, 2, 2, Color(0xFFFFB84D))
+        }
+        snapshot.deskActivity == RoomActivityKind.WATER_PLANT -> {
+            drawRect(footX - 8, torsoY + 1, 2, 4, chassisLight)
+            drawRect(footX + 5, torsoY - 1, 3, 3, chassisLight)
+            drawRect(footX + 6, torsoY - 4, 5, 4, Color(0xFF39C5E6))
+            drawRect(footX + 11, torsoY - 3, 3, 1, Color(0xFF7CEEFF))
+        }
+        else -> {
+            drawRect(footX - 8, torsoY + 1 + leftArmDy, 2, 4, chassisLight)
+            drawRect(footX + 6, torsoY + 1 + rightArmDy, 2, 4, chassisLight)
+            if (snapshot.deskIdleAction == DeskIdleAction.SIPPING_MUG) {
+                drawRect(footX - 10, torsoY, 3, 3, secondaryColor)
+            }
         }
     }
 
@@ -631,6 +737,7 @@ private fun drawPixelSparkCharacter(
             sy = sy,
             facingDx = facingDx,
             resolved = avatarResolved,
+            deskActivity = snapshot.deskActivity,
             forceSleepy = snapshot.activity == RoomAgentActivity.SLEEPING_AT_DESK,
             blinkProgress = blinkProgress,
             animTimeMs = animTimeMs,
@@ -662,6 +769,7 @@ private fun drawMiniLiveFaceOnScreen(
     sy: Int,
     facingDx: Int,
     resolved: AvatarResolvedState,
+    deskActivity: RoomActivityKind,
     forceSleepy: Boolean,
     blinkProgress: Float,
     animTimeMs: Long,
@@ -804,6 +912,15 @@ private fun drawMiniLiveFaceOnScreen(
             MouthShape.MEDIUM_OPEN, MouthShape.HAPPY_TALK -> drawRect(mx + 1, my + 1, 4, 1, mouthColor)
             MouthShape.SMALL_OVAL -> drawRect(mx + 2, my, 2, 2, mouthColor)
             MouthShape.CLOSED -> drawRect(mx + 1, my + 1, 4, 1, mouthColor)
+        }
+        deskActivity == RoomActivityKind.EAT_SNACK ||
+            deskActivity == RoomActivityKind.DRINK_WATER ||
+            deskActivity == RoomActivityKind.DRINK_COFFEE -> {
+            if (((animTimeMs / 280L) % 2L) == 0L) {
+                drawRect(mx + 2, my, 2, 2, mouthColor)
+            } else {
+                drawRect(mx + 1, my + 1, 4, 1, mouthColor)
+            }
         }
         composed?.mouth == MouthPrimitive.BIG_GRIN || expr == AvatarFaceExpression.HAPPY -> {
             drawPx(mx, my, mouthColor); drawRect(mx + 1, my + 1, 4, 1, mouthColor); drawPx(mx + 5, my, mouthColor)
