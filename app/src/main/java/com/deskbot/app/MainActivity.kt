@@ -19,6 +19,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.ui.DeskBotRoute
 import com.deskbot.app.ui.DeskBotViewModel
 import com.deskbot.app.ui.guide.FacesAndTriggersScreen
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
         configureImmersiveLandscapeChrome()
 
         viewModel.refreshPermissions(this)
+        handleShortcutExtras(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -105,6 +107,12 @@ class MainActivity : ComponentActivity() {
                         onSwitchCamera = viewModel::toggleCameraLens,
                         onTogglePreview = viewModel::cycleDisplayMode,
                         onStepAvatarFrame = viewModel::stepAvatarAnimationFrame,
+                        onStepRoomFrame = viewModel::stepRoomFrame,
+                        onRoomStorageShelfTapped = viewModel::onRoomStorageShelfTapped,
+                        onRoomScreenTapped = viewModel::onRoomScreenTapped,
+                        onSelectNotebookSection = viewModel::selectNotebookSection,
+                        onTurnNotebookPage = viewModel::turnNotebookPage,
+                        onPutNotebookAway = viewModel::putNotebookAway,
                         onOpenPixelStudio = { viewModel.navigateTo(DeskBotRoute.STUDIO, openFreeMix = false) },
                         onMinimize = viewModel::toggleMinimize,
                         onToggleLiveVoice = { viewModel.onToggleLiveVoice(::requestMicrophonePermission) },
@@ -126,6 +134,8 @@ class MainActivity : ComponentActivity() {
                         uiState = uiState,
                         onBack = { viewModel.navigateTo(DeskBotRoute.HUD) },
                         onSelectDisplayMode = viewModel::setDisplayMode,
+                        onSelectAutoEnterRoomIdle = viewModel::setAutoEnterRoomIdle,
+                        onTestMemoryNotebook = viewModel::testMemoryNotebookAnimation,
                         onSelectAvatarPalette = viewModel::setAvatarPalette,
                         onToggleRetroPixelGrid = viewModel::setRetroPixelGridEffect,
                         onToggleFollowFaceOnScreen = viewModel::setFollowFaceOnScreen,
@@ -197,6 +207,27 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutExtras(intent)
+    }
+
+    private fun handleShortcutExtras(intent: Intent?) {
+        if (intent == null) return
+        val rawMode = intent.getStringExtra("spark_display_mode")
+        if (!rawMode.isNullOrBlank()) {
+            intent.removeExtra("spark_display_mode")
+            DisplayMode.fromNameOrAlias(rawMode)?.let { mode ->
+                viewModel.setDisplayMode(mode)
+            }
+        }
+        if (intent.getBooleanExtra("spark_open_notebook", false)) {
+            intent.removeExtra("spark_open_notebook")
+            viewModel.testMemoryNotebookAnimation()
         }
     }
 

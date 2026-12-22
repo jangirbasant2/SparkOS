@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import com.deskbot.app.avatar.AvatarController
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.room.SparkRoomController
 import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.avatar.studio.JsonCustomPixelPackRepository
@@ -125,6 +126,7 @@ class AppContainer(application: Application) {
 
     val deskBotAvatarController: DeskBotAvatarController by lazy { DeskBotAvatarController() }
     val avatarController: AvatarController get() = deskBotAvatarController
+    val roomController: SparkRoomController by lazy { SparkRoomController(memoryManager = memoryManager) }
     val retroSfxPlayer: RetroSoundEffectPlayer by lazy { RetroSoundEffectPlayer() }
     val customPixelPackRepository: CustomPixelPackRepository by lazy {
         JsonCustomPixelPackRepository(application)
@@ -164,6 +166,7 @@ class AppContainer(application: Application) {
             phoneControlGateway = localPhoneController,
             avatarController = deskBotAvatarController,
             memoryManager = memoryManager,
+            roomController = roomController,
             onMinimizeRequested = { requestMinimize() },
             onMaximizeRequested = { requestMaximize() }
         )
@@ -176,6 +179,25 @@ class AppContainer(application: Application) {
     init {
         localPhoneController.onOverlayActionFeedback = { fb ->
             overlayController.showActionFeedback(fb)
+        }
+
+        // Keep floating mini-Spark visuals updated even when MainActivity is minimized in background
+        appScope.launch {
+            memoryManager.uiSnapshot.collect { snap ->
+                roomController.updateMemorySnapshot(snap)
+            }
+        }
+
+        appScope.launch {
+            combine(
+                socialCompanionEngine.state,
+                voiceEngine.state,
+                voiceEngine.liveSnapshot
+            ) { social, vState, vLive ->
+                Triple(social, vState, vLive)
+            }.collect { (social, vState, vLive) ->
+                roomController.updateEnvironment(social, vState, vLive)
+            }
         }
 
         // Keep floating mini-Spark visuals updated even when MainActivity is minimized in background

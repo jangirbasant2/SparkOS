@@ -61,6 +61,7 @@ import com.deskbot.app.core.config.AssistantVoice
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.LiveVoiceModel
+import com.deskbot.app.core.config.RoomIdleAutoEnterOption
 import com.deskbot.app.core.config.SocialProactivityMode
 import com.deskbot.app.ui.DeskBotUiState
 import com.deskbot.app.ui.theme.DeskBotColors
@@ -72,6 +73,8 @@ fun SettingsScreen(
     uiState: DeskBotUiState,
     onBack: () -> Unit,
     onSelectDisplayMode: (DisplayMode) -> Unit,
+    onSelectAutoEnterRoomIdle: (RoomIdleAutoEnterOption) -> Unit,
+    onTestMemoryNotebook: () -> Unit,
     onSelectAvatarPalette: (AvatarPalette) -> Unit,
     onToggleRetroPixelGrid: (Boolean) -> Unit,
     onToggleFollowFaceOnScreen: (Boolean) -> Unit,
@@ -159,7 +162,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "PHASE 1–5.5 COMPANION FACE, MEMORY, VISION, VOICE & OVERLAY",
+                        text = "PHASE 1–5.6 VIRTUAL ROOM, MEMORY, VISION, VOICE & OVERLAY",
                         style = MaterialTheme.typography.labelSmall,
                         color = DeskBotColors.LimeTrack
                     )
@@ -189,7 +192,7 @@ fun SettingsScreen(
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
             ) {
-                SectionCard(title = "PHASE 5 · PIXEL-ART FACE & STUDIO") {
+                SectionCard(title = "PHASE 5 · PIXEL FACE & SPARK'S ROOM") {
                     Text("Display Mode", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -210,6 +213,39 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Auto-Enter Spark's Room When Idle", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RoomIdleAutoEnterOption.entries.forEach { opt ->
+                            val selected = uiState.settings.autoEnterRoomIdle == opt
+                            Button(
+                                onClick = { onSelectAutoEnterRoomIdle(opt) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) DeskBotColors.LimeTrack else DeskBotColors.SurfaceElevated,
+                                    contentColor = if (selected) DeskBotColors.BlackVoid else DeskBotColors.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = opt.displayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.Black else DeskBotColors.TextPrimary
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onTestMemoryNotebook,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Test Memory Notebook Animation (Enter Spark's Room)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DeskBotColors.LimeTrack
+                        )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text("Avatar Palette", style = MaterialTheme.typography.titleMedium)

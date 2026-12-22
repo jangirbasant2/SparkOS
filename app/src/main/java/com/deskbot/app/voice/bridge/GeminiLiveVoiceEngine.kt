@@ -6,7 +6,9 @@ import android.util.Log
 import com.deskbot.app.avatar.engine.AvatarFaceExpression
 import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.room.SparkRoomController
 import com.deskbot.app.core.config.AvatarPalette
+import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.SettingsRepository
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.memory.SparkMemoryManager
@@ -58,6 +60,7 @@ class GeminiLiveVoiceEngine(
     private val phoneControlGateway: HostPhoneControlGateway? = null,
     private val avatarController: DeskBotAvatarController? = null,
     private val memoryManager: SparkMemoryManager? = null,
+    private val roomController: SparkRoomController? = null,
     private val onMinimizeRequested: () -> Boolean = { false },
     private val onMaximizeRequested: () -> Boolean = { false },
     private val webSocketClient: GeminiLiveWebSocketClient = GeminiLiveWebSocketClient(),
@@ -128,6 +131,21 @@ class GeminiLiveVoiceEngine(
         },
         onMinimizeSpark = onMinimizeRequested,
         onMaximizeSpark = onMaximizeRequested,
+        onSetDisplayMode = { mode -> settingsRepository.setDisplayMode(mode) },
+        onShowMemoryNotebook = { query, section ->
+            if (settingsRepository.settings.value.displayMode != DisplayMode.SPARK_ROOM) {
+                settingsRepository.setDisplayMode(DisplayMode.SPARK_ROOM)
+            }
+            roomController?.openMemoryNotebook(query = query, section = section)
+            roomController != null
+        },
+        onCloseMemoryNotebook = {
+            roomController?.closeMemoryNotebook()
+            roomController != null
+        },
+        isInSparkRoomProvider = {
+            settingsRepository.settings.value.displayMode == DisplayMode.SPARK_ROOM
+        },
         onVoiceEvent = { evt -> _events.tryEmit(evt) }
     )
 

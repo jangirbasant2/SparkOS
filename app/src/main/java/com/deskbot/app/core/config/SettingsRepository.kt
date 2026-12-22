@@ -21,6 +21,7 @@ interface SettingsRepository {
     val settings: StateFlow<AppSettings>
 
     fun setDisplayMode(mode: DisplayMode)
+    fun setAutoEnterRoomIdle(option: RoomIdleAutoEnterOption)
     fun setAvatarPalette(palette: AvatarPalette)
     fun setRetroPixelGridEffect(enabled: Boolean)
     fun setFollowFaceOnScreen(enabled: Boolean)
@@ -81,6 +82,11 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
     override fun setAvatarPalette(palette: AvatarPalette) {
         prefs.edit { putString(KEY_AVATAR_PALETTE, palette.name) }
         _settings.update { it.copy(avatarPalette = palette) }
+    }
+
+    override fun setAutoEnterRoomIdle(option: RoomIdleAutoEnterOption) {
+        prefs.edit { putString(KEY_AUTO_ENTER_ROOM_IDLE, option.name) }
+        _settings.update { it.copy(autoEnterRoomIdle = option) }
     }
 
     override fun setRetroPixelGridEffect(enabled: Boolean) {
@@ -221,11 +227,15 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
             ?: SocialProactivityMode.FRIEND
         val displayModeName = prefs.getString(KEY_DISPLAY_MODE, DisplayMode.AVATAR.name)
         val displayMode = DisplayMode.entries.firstOrNull { it.name == displayModeName } ?: DisplayMode.AVATAR
+        val autoRoomName = prefs.getString(KEY_AUTO_ENTER_ROOM_IDLE, RoomIdleAutoEnterOption.OFF.name)
+        val autoEnterRoom = RoomIdleAutoEnterOption.entries.firstOrNull { it.name == autoRoomName }
+            ?: RoomIdleAutoEnterOption.OFF
         val paletteName = prefs.getString(KEY_AVATAR_PALETTE, AvatarPalette.NEON_LIME.name)
         val palette = AvatarPalette.entries.firstOrNull { it.name == paletteName } ?: AvatarPalette.NEON_LIME
         val storedKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty()
         return AppSettings(
             displayMode = displayMode,
+            autoEnterRoomIdle = autoEnterRoom,
             avatarPalette = palette,
             retroPixelGridEffect = prefs.getBoolean(KEY_RETRO_PIXEL_GRID, true),
             followFaceOnScreen = prefs.getBoolean(KEY_FOLLOW_FACE_ON_SCREEN, false),
@@ -288,6 +298,7 @@ class EncryptedSettingsRepository(context: Context) : SettingsRepository {
         private const val TAG = "SparkSettings"
         private const val PREFS_FILE_NAME = "deskbot_secure_prefs"
         private const val KEY_DISPLAY_MODE = "display_mode"
+        private const val KEY_AUTO_ENTER_ROOM_IDLE = "auto_enter_room_idle"
         private const val KEY_AVATAR_PALETTE = "avatar_palette"
         private const val KEY_RETRO_PIXEL_GRID = "retro_pixel_grid_effect"
         private const val KEY_FOLLOW_FACE_ON_SCREEN = "follow_face_on_screen"

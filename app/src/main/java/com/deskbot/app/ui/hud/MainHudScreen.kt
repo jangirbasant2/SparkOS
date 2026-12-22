@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
@@ -81,6 +82,9 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.deskbot.app.avatar.engine.PixelFaceCanvas
+import com.deskbot.app.avatar.room.NotebookSection
+import com.deskbot.app.avatar.room.SparkRoomCanvas
+import com.deskbot.app.avatar.room.memory.MemoryNotebookOverlay
 import com.deskbot.app.core.config.ApiKeyStatus
 import com.deskbot.app.core.config.CameraLens
 import com.deskbot.app.core.config.DisplayMode
@@ -110,6 +114,12 @@ fun MainHudScreen(
     onSwitchCamera: () -> Unit,
     onTogglePreview: () -> Unit,
     onStepAvatarFrame: (Long) -> Unit,
+    onStepRoomFrame: (Long) -> Unit,
+    onRoomStorageShelfTapped: () -> Unit,
+    onRoomScreenTapped: () -> Unit,
+    onSelectNotebookSection: (NotebookSection) -> Unit,
+    onTurnNotebookPage: (Int) -> Unit,
+    onPutNotebookAway: () -> Unit,
     onOpenPixelStudio: () -> Unit,
     onMinimize: () -> Unit,
     onToggleLiveVoice: () -> Unit,
@@ -140,6 +150,7 @@ fun MainHudScreen(
     var pipOffsetY by remember { mutableFloatStateOf(96f) }
 
     val forceKeepChrome = (displayMode == DisplayMode.CAMERA_DEBUG && uiState.settings.cameraSensorEnabled) ||
+        (displayMode == DisplayMode.SPARK_ROOM && uiState.notebookUiState.sequenceState.isActiveOrOpen()) ||
         uiState.enrollmentState.isActive ||
         uiState.showVoiceMissingKeyBanner ||
         uiState.showOverlayPermissionBanner ||
@@ -178,20 +189,56 @@ fun MainHudScreen(
             }
     ) {
         if (!uiState.settings.cameraSensorEnabled) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .zIndex(1f)
-            ) {
-                PixelFaceCanvas(
-                    resolvedState = uiState.avatarResolved,
-                    blinkProgress = uiState.avatarState.blinkProgress,
-                    palette = uiState.settings.avatarPalette,
-                    retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
-                    customPack = uiState.customPixelPack,
-                    onFrameTick = onStepAvatarFrame
-                )
+            if (displayMode == DisplayMode.SPARK_ROOM) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .zIndex(1f)
+                ) {
+                    SparkRoomCanvas(
+                        roomSnapshot = uiState.roomSnapshot,
+                        avatarResolved = uiState.avatarResolved,
+                        blinkProgress = uiState.avatarState.blinkProgress,
+                        palette = uiState.settings.avatarPalette,
+                        retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        onFrameTick = { nowMs ->
+                            onStepAvatarFrame(nowMs)
+                            onStepRoomFrame(nowMs)
+                        },
+                        onStorageShelfTapped = onRoomStorageShelfTapped,
+                        onRoomTapped = onRoomScreenTapped
+                    )
+                    MemoryNotebookOverlay(
+                        notebookState = uiState.notebookUiState,
+                        palette = uiState.settings.avatarPalette,
+                        onSelectSection = onSelectNotebookSection,
+                        onPrevPage = { onTurnNotebookPage(-1) },
+                        onNextPage = { onTurnNotebookPage(1) },
+                        onPutAway = onPutNotebookAway,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .safeDrawingPadding()
+                            .padding(start = 16.dp, end = 72.dp, bottom = 8.dp)
+                            .zIndex(2f)
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .zIndex(1f)
+                ) {
+                    PixelFaceCanvas(
+                        resolvedState = uiState.avatarResolved,
+                        blinkProgress = uiState.avatarState.blinkProgress,
+                        palette = uiState.settings.avatarPalette,
+                        retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        customPack = uiState.customPixelPack,
+                        onFrameTick = onStepAvatarFrame
+                    )
+                }
             }
         } else if (!uiState.permissions.cameraGranted) {
             CameraPermissionGate(
@@ -200,12 +247,12 @@ fun MainHudScreen(
             )
         } else {
             // Single always-mounted CameraPreviewHost keeps TextureView & ImageAnalysis streaming at >=15 FPS
-            // across AVATAR (hidden behind opaque OLED PixelFaceCanvas), AVATAR_PIP, and CAMERA_DEBUG.
+            // across AVATAR/SPARK_ROOM (hidden behind opaque scene), AVATAR_PIP, and CAMERA_DEBUG.
             val cameraHostModifier = when (displayMode) {
                 DisplayMode.CAMERA_DEBUG -> Modifier
                     .fillMaxSize()
                     .zIndex(1f)
-                DisplayMode.AVATAR -> Modifier
+                DisplayMode.AVATAR, DisplayMode.SPARK_ROOM -> Modifier
                     .fillMaxSize()
                     .zIndex(0f)
                 DisplayMode.AVATAR_PIP -> Modifier
@@ -231,7 +278,7 @@ fun MainHudScreen(
                     onPreviewReady = onUpdatePreviewSurface,
                     onPreviewDisposed = { onUpdatePreviewSurface(null) }
                 )
-                if (displayMode != DisplayMode.AVATAR) {
+                if (displayMode != DisplayMode.AVATAR && displayMode != DisplayMode.SPARK_ROOM) {
                     TrackingOverlay(
                         visionResult = uiState.visionResult,
                         showFaceContours = uiState.settings.showFaceContours,
@@ -240,7 +287,41 @@ fun MainHudScreen(
                 }
             }
 
-            if (displayMode == DisplayMode.AVATAR || displayMode == DisplayMode.AVATAR_PIP) {
+            if (displayMode == DisplayMode.SPARK_ROOM) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .zIndex(1f)
+                ) {
+                    SparkRoomCanvas(
+                        roomSnapshot = uiState.roomSnapshot,
+                        avatarResolved = uiState.avatarResolved,
+                        blinkProgress = uiState.avatarState.blinkProgress,
+                        palette = uiState.settings.avatarPalette,
+                        retroPixelGridEffect = uiState.settings.retroPixelGridEffect,
+                        onFrameTick = { nowMs ->
+                            onStepAvatarFrame(nowMs)
+                            onStepRoomFrame(nowMs)
+                        },
+                        onStorageShelfTapped = onRoomStorageShelfTapped,
+                        onRoomTapped = onRoomScreenTapped
+                    )
+                    MemoryNotebookOverlay(
+                        notebookState = uiState.notebookUiState,
+                        palette = uiState.settings.avatarPalette,
+                        onSelectSection = onSelectNotebookSection,
+                        onPrevPage = { onTurnNotebookPage(-1) },
+                        onNextPage = { onTurnNotebookPage(1) },
+                        onPutAway = onPutNotebookAway,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .safeDrawingPadding()
+                            .padding(start = 16.dp, end = 72.dp, bottom = 8.dp)
+                            .zIndex(2f)
+                    )
+                }
+            } else if (displayMode == DisplayMode.AVATAR || displayMode == DisplayMode.AVATAR_PIP) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -400,16 +481,18 @@ fun MainHudScreen(
         val hasCaptions = uiState.settings.showLiveVoiceCaptions &&
             (uiState.voiceLive.userCaption.isNotBlank() || uiState.voiceLive.assistantCaption.isNotBlank())
 
+        val captionsShiftForNotebook = displayMode == DisplayMode.SPARK_ROOM && uiState.notebookUiState.isOverlayVisible
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
-                .align(if (showTelemetryBox) Alignment.BottomEnd else Alignment.BottomCenter)
+                .align(if (showTelemetryBox) Alignment.BottomEnd else if (captionsShiftForNotebook) Alignment.TopCenter else Alignment.BottomCenter)
                 .safeDrawingPadding()
                 .padding(
                     start = if (showTelemetryBox) 268.dp else 24.dp,
                     end = 82.dp,
-                    bottom = 14.dp
+                    top = if (captionsShiftForNotebook) 12.dp else 0.dp,
+                    bottom = if (captionsShiftForNotebook) 0.dp else 14.dp
                 )
                 .zIndex(3f)
         ) {
@@ -656,7 +739,7 @@ private fun HudTopStatusBar(
                 .background(statusDotColor)
         )
         Text(
-            text = "SPARK PH.5.5",
+            text = "SPARK PH.5.6",
             style = MaterialTheme.typography.labelMedium,
             color = DeskBotColors.TextPrimary
         )
@@ -1147,6 +1230,7 @@ private fun FloatingControlRail(
         )
         val modeIcon = when (displayMode) {
             DisplayMode.AVATAR -> Icons.Filled.Face
+            DisplayMode.SPARK_ROOM -> Icons.Filled.Home
             DisplayMode.AVATAR_PIP -> Icons.Filled.PictureInPictureAlt
             DisplayMode.CAMERA_DEBUG -> Icons.Filled.Videocam
         }
@@ -1154,7 +1238,7 @@ private fun FloatingControlRail(
             icon = modeIcon,
             label = displayMode.shortLabel,
             highlighted = displayMode != DisplayMode.CAMERA_DEBUG,
-            enabled = cameraReady,
+            enabled = true,
             onClick = onCycleDisplayMode
         )
     }

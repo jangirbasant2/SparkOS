@@ -14,6 +14,7 @@ import com.deskbot.app.avatar.studio.CustomPixelPackCodec
 import com.deskbot.app.core.config.AppSettings
 import com.deskbot.app.core.config.AvatarPalette
 import com.deskbot.app.core.config.DisplayMode
+import com.deskbot.app.core.config.RoomIdleAutoEnterOption
 import com.deskbot.app.social.CompanionMood
 import com.deskbot.app.social.PresenceState
 import com.deskbot.app.vision.FaceBehaviorState
@@ -50,9 +51,11 @@ class Phase5AvatarTest {
         assertEquals(AvatarPalette.NEON_LIME, defaults.avatarPalette)
         assertTrue(defaults.retroPixelGridEffect)
 
-        assertEquals(DisplayMode.AVATAR_PIP, DisplayMode.AVATAR.next())
+        assertEquals(DisplayMode.SPARK_ROOM, DisplayMode.AVATAR.next())
+        assertEquals(DisplayMode.AVATAR_PIP, DisplayMode.SPARK_ROOM.next())
         assertEquals(DisplayMode.CAMERA_DEBUG, DisplayMode.AVATAR_PIP.next())
         assertEquals(DisplayMode.AVATAR, DisplayMode.CAMERA_DEBUG.next())
+        assertEquals(RoomIdleAutoEnterOption.OFF, defaults.autoEnterRoomIdle)
 
         assertEquals(AvatarPalette.CYBER_CYAN, AvatarPalette.fromNameOrAlias("cyan"))
         assertEquals(AvatarPalette.RETRO_AMBER, AvatarPalette.fromNameOrAlias("Retro Amber"))

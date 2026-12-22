@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -19,6 +20,10 @@ import com.deskbot.app.avatar.engine.AvatarResolvedState
 import com.deskbot.app.avatar.engine.ComposedFaceSpec
 import com.deskbot.app.avatar.engine.CustomPixelPack
 import com.deskbot.app.avatar.engine.DeskBotAvatarController
+import com.deskbot.app.avatar.room.MemoryNotebookUiState
+import com.deskbot.app.avatar.room.NotebookSection
+import com.deskbot.app.avatar.room.RoomAgentSnapshot
+import com.deskbot.app.avatar.room.SparkRoomController
 import com.deskbot.app.avatar.sfx.RetroSoundEffectPlayer
 import com.deskbot.app.avatar.studio.CustomPixelPackRepository
 import com.deskbot.app.core.config.ApiKeyStatus
@@ -31,6 +36,7 @@ import com.deskbot.app.core.config.CameraLens
 import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.core.config.LiveVoiceModel
 import com.deskbot.app.core.config.PermissionStatus
+import com.deskbot.app.core.config.RoomIdleAutoEnterOption
 import com.deskbot.app.core.config.SettingsRepository
 import com.deskbot.app.core.config.SocialProactivityMode
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
@@ -98,6 +104,8 @@ data class DeskBotUiState(
     val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
     val customPixelPack: CustomPixelPack = CustomPixelPack(),
     val memorySnapshot: SparkMemoryUiSnapshot = SparkMemoryUiSnapshot(),
+    val roomSnapshot: RoomAgentSnapshot = RoomAgentSnapshot(),
+    val notebookUiState: MemoryNotebookUiState = MemoryNotebookUiState(),
     val isMinimized: Boolean = false,
     val studioOpenInFreeMix: Boolean = false
 )
@@ -107,6 +115,8 @@ private data class Phase5AvatarSlice(
     val avatarResolved: AvatarResolvedState = AvatarResolvedState(),
     val customPack: CustomPixelPack = CustomPixelPack(),
     val memorySnapshot: SparkMemoryUiSnapshot = SparkMemoryUiSnapshot(),
+    val roomSnapshot: RoomAgentSnapshot = RoomAgentSnapshot(),
+    val notebookUiState: MemoryNotebookUiState = MemoryNotebookUiState(),
     val extraFlags: Pair<Boolean, Boolean> = false to false
 )
 
@@ -143,6 +153,7 @@ class DeskBotViewModel(
     private val batteryStatusMonitor: BatteryStatusMonitor,
     private val retroSfxPlayer: RetroSoundEffectPlayer,
     private val memoryManager: SparkMemoryManager,
+    private val roomController: SparkRoomController,
     private val isMinimizedFlow: StateFlow<Boolean>,
     val windowMinimizeRequests: SharedFlow<Boolean>,
     private val onMinimizeApp: () -> Boolean,
@@ -164,6 +175,8 @@ class DeskBotViewModel(
     private var phoneToastDismissJob: Job? = null
     private var pendingVoiceStartAfterMicGrant = false
     private var pendingFreshStartAfterMicGrant = false
+    @Volatile
+    private var lastHudInteractionAtMs: Long = SystemClock.uptimeMillis()
 
     private val coreFlow = combine(
         _route,
@@ -215,13 +228,27 @@ class DeskBotViewModel(
         avatarController.avatarState,
         avatarController.resolvedState,
         customPixelPackRepository.pack,
-        memoryManager.uiSnapshot,
+        combine(
+            memoryManager.uiSnapshot,
+            roomController.agentSnapshot,
+            roomController.notebookUiState
+        ) { memSnap, roomSnap, notebookSnap ->
+            Triple(memSnap, roomSnap, notebookSnap)
+        },
         combine(_showOverlayPermissionBanner, isMinimizedFlow, _studioOpenInFreeMix) { ov, min, free ->
             Triple(ov, min, free)
         }
-    ) { avState, resolved, pack, memSnap, extra ->
+    ) { avState, resolved, pack, roomBundle, extra ->
         Triple(
-            Phase5AvatarSlice(avState, resolved, pack, memSnap, extra.first to extra.second),
+            Phase5AvatarSlice(
+                avatarState = avState,
+                avatarResolved = resolved,
+                customPack = pack,
+                memorySnapshot = roomBundle.first,
+                roomSnapshot = roomBundle.second,
+                notebookUiState = roomBundle.third,
+                extraFlags = extra.first to extra.second
+            ),
             extra.third,
             Unit
         )
@@ -258,6 +285,8 @@ class DeskBotViewModel(
             avatarResolved = avatarSlice.avatarResolved,
             customPixelPack = avatarSlice.customPack,
             memorySnapshot = avatarSlice.memorySnapshot,
+            roomSnapshot = avatarSlice.roomSnapshot,
+            notebookUiState = avatarSlice.notebookUiState,
             showOverlayPermissionBanner = avatarSlice.extraFlags.first,
             isMinimized = avatarSlice.extraFlags.second,
             studioOpenInFreeMix = freeMixOpen
@@ -384,6 +413,30 @@ class DeskBotViewModel(
                 }
             }
         }
+
+        // Phase 5.6 Optional Idle Auto-Enter Spark's Room
+        viewModelScope.launch {
+            while (true) {
+                delay(5_000L)
+                val s = settingsRepository.settings.value
+                val autoOpt = s.autoEnterRoomIdle
+                val voiceState = voiceEngine.state.value
+                if (voiceState != VoiceState.OFFLINE ||
+                    isMinimizedFlow.value ||
+                    _route.value != DeskBotRoute.HUD ||
+                    faceRecognitionTracker.enrollmentState.value.isActive
+                ) {
+                    lastHudInteractionAtMs = SystemClock.uptimeMillis()
+                    continue
+                }
+                if (s.displayMode == DisplayMode.AVATAR && autoOpt != RoomIdleAutoEnterOption.OFF) {
+                    val elapsed = SystemClock.uptimeMillis() - lastHudInteractionAtMs
+                    if (elapsed >= autoOpt.idleThresholdMs) {
+                        settingsRepository.setDisplayMode(DisplayMode.SPARK_ROOM)
+                    }
+                }
+            }
+        }
     }
 
     fun navigateTo(route: DeskBotRoute, openFreeMix: Boolean = false) {
@@ -448,12 +501,60 @@ class DeskBotViewModel(
     }
 
     fun cycleDisplayMode() {
-        val next = settingsRepository.settings.value.displayMode.next()
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        val settings = settingsRepository.settings.value
+        val next = if (!settings.cameraSensorEnabled) {
+            if (settings.displayMode == DisplayMode.AVATAR) DisplayMode.SPARK_ROOM else DisplayMode.AVATAR
+        } else {
+            settings.displayMode.next()
+        }
         settingsRepository.setDisplayMode(next)
     }
 
     fun setDisplayMode(mode: DisplayMode) {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
         settingsRepository.setDisplayMode(mode)
+    }
+
+    fun setAutoEnterRoomIdle(option: RoomIdleAutoEnterOption) {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        settingsRepository.setAutoEnterRoomIdle(option)
+    }
+
+    fun stepRoomFrame(nowMs: Long) {
+        roomController.stepRoomFrame(nowMs)
+    }
+
+    fun onRoomStorageShelfTapped() {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        roomController.openMemoryNotebook()
+    }
+
+    fun onRoomScreenTapped() {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        roomController.onUserScreenInteraction()
+    }
+
+    fun selectNotebookSection(section: NotebookSection) {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        roomController.selectNotebookSection(section)
+    }
+
+    fun turnNotebookPage(delta: Int) {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        roomController.turnNotebookPage(delta)
+    }
+
+    fun putNotebookAway() {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        roomController.closeMemoryNotebook()
+    }
+
+    fun testMemoryNotebookAnimation() {
+        lastHudInteractionAtMs = SystemClock.uptimeMillis()
+        settingsRepository.setDisplayMode(DisplayMode.SPARK_ROOM)
+        roomController.openMemoryNotebook()
+        _route.value = DeskBotRoute.HUD
     }
 
     fun setAvatarPalette(palette: AvatarPalette) {
@@ -479,7 +580,8 @@ class DeskBotViewModel(
     fun setCameraSensorEnabled(enabled: Boolean) {
         settingsRepository.setCameraSensorEnabled(enabled)
         visionPipeline.setCameraSensorEnabled(enabled)
-        if (!enabled && settingsRepository.settings.value.displayMode != DisplayMode.AVATAR) {
+        val cur = settingsRepository.settings.value.displayMode
+        if (!enabled && (cur == DisplayMode.AVATAR_PIP || cur == DisplayMode.CAMERA_DEBUG)) {
             settingsRepository.setDisplayMode(DisplayMode.AVATAR)
         }
     }
@@ -754,6 +856,7 @@ class DeskBotViewModel(
                 batteryStatusMonitor = container.batteryStatusMonitor,
                 retroSfxPlayer = container.retroSfxPlayer,
                 memoryManager = container.memoryManager,
+                roomController = container.roomController,
                 isMinimizedFlow = container.isMinimized,
                 windowMinimizeRequests = container.windowMinimizeRequests,
                 onMinimizeApp = { container.requestMinimize() },

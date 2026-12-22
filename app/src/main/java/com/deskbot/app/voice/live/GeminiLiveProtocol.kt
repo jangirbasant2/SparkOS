@@ -53,7 +53,9 @@ object GeminiLiveProtocol {
             "You are also told whenever a physical or gesture animation triggers on your face; stay in character and react naturally. " +
             "You have persistent long-term memory (`remember_fact`, `search_memory`, `start_fresh_session`), local phone/screen control tools " +
             "(`read_screen_ui`, `see_current_screen`, `click_element`, `tap_screen`, `swipe_screen`, `type_text`, `open_installed_app`, `phone_navigate`), " +
-            "and `minimize_spark` / `maximize_spark`. " +
+            "virtual room & display tools (`set_display_mode` with AVATAR, SPARK_ROOM, AVATAR_PIP, CAMERA_DEBUG; `show_memory_notebook`, `close_memory_notebook`), " +
+            "and `minimize_spark` / `maximize_spark`. When the user asks to see their past memories/facts in your notebook or asks to enter your room, " +
+            "call `show_memory_notebook` (or `set_display_mode(\"SPARK_ROOM\")`) so they see you walk to your shelf, bring the notebook to your desk, and open it. " +
             "SAFETY GUARDRAIL: Before performing sensitive or irreversible screen actions (deleting items/accounts, sending money or payments, " +
             "entering passwords or OTPs, factory settings), ALWAYS ask a quick verbal confirmation first and wait for user approval. " +
             "When a social or emotion event arrives: match happy energy warmly, stay calm and supportive (never lecture) if angry, " +
@@ -295,6 +297,46 @@ object GeminiLiveProtocol {
                 JSONObject()
                     .put("name", "maximize_spark")
                     .put("description", "Bring Spark back to full-screen companion view and dismiss the floating overlay.")
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+            .put(
+                JSONObject()
+                    .put("name", "set_display_mode")
+                    .put(
+                        "description",
+                        "Switch Spark's display view between AVATAR (pixel face), SPARK_ROOM (2.5D virtual room + desk), AVATAR_PIP (face + mini cam), or CAMERA_DEBUG."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put("properties", JSONObject().put("mode", JSONObject().put("type", "STRING").put("description", "AVATAR, SPARK_ROOM, AVATAR_PIP, or CAMERA_DEBUG")))
+                            .put("required", JSONArray().put("mode"))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "show_memory_notebook")
+                    .put(
+                        "description",
+                        "Switch to SPARK_ROOM if not already there and animate Spark walking to the Memory Storage Shelf to open the interactive two-page Memory Notebook on the desk."
+                    )
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "OBJECT")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("query", JSONObject().put("type", "STRING").put("description", "Optional keyword query to highlight specific facts/history"))
+                                    .put("section", JSONObject().put("type", "STRING").put("description", "Optional tab: ALL, FACTS, or HISTORY"))
+                            )
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("name", "close_memory_notebook")
+                    .put("description", "Close Spark's desk Memory Notebook, walk to put it neatly back on the Storage Shelf, and return to the desk seat.")
                     .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
             )
             .put(

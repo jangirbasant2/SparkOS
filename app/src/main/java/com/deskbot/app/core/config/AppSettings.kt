@@ -11,21 +11,50 @@ enum class CameraLens(val displayLabel: String) {
 }
 
 /**
- * Primary display modes introduced in Phase 5:
+ * Primary display modes introduced in Phase 5–5.6:
  * - AVATAR: Default full-screen OLED black pixel-art face (camera tracks in background).
+ * - SPARK_ROOM: Interactive 2.5D pixel-art virtual room with storage shelves & desk notebook.
  * - AVATAR_PIP: Pixel-art face with a draggable corner mini camera window.
  * - CAMERA_DEBUG: Full-screen camera preview + tracking boxes, skeletons, and motor HUD.
  */
 enum class DisplayMode(val displayLabel: String, val shortLabel: String) {
     AVATAR("Pixel Face (Default)", "FACE"),
+    SPARK_ROOM("Spark's Room", "ROOM"),
     AVATAR_PIP("Pixel Face + Mini Camera", "PIP"),
     CAMERA_DEBUG("Full Camera & Debug HUD", "CAM");
 
     fun next(): DisplayMode = when (this) {
-        AVATAR -> AVATAR_PIP
+        AVATAR -> SPARK_ROOM
+        SPARK_ROOM -> AVATAR_PIP
         AVATAR_PIP -> CAMERA_DEBUG
         CAMERA_DEBUG -> AVATAR
     }
+
+    companion object {
+        fun fromNameOrAlias(raw: String): DisplayMode? {
+            val norm = raw.trim().uppercase()
+                .replace("'", "")
+                .replace("-", "_")
+                .replace(" ", "_")
+            return when {
+                norm in setOf("AVATAR", "FACE", "PIXEL_FACE", "DEFAULT", "NORMAL") -> AVATAR
+                norm in setOf("SPARK_ROOM", "SPARKS_ROOM", "ROOM", "VIRTUAL_ROOM", "DESK", "NOTEBOOK_ROOM") -> SPARK_ROOM
+                norm in setOf("AVATAR_PIP", "PIP", "MINI_CAM", "MINI_CAMERA") -> AVATAR_PIP
+                norm in setOf("CAMERA_DEBUG", "CAMERA", "CAM", "DEBUG", "VIDEO") -> CAMERA_DEBUG
+                else -> entries.firstOrNull { it.name == norm }
+            }
+        }
+    }
+}
+
+/**
+ * Optional idle timeout after which Spark gently transitions from Pixel Face into Spark's Room (Phase 5.6).
+ */
+enum class RoomIdleAutoEnterOption(val displayLabel: String, val idleThresholdMs: Long) {
+    OFF("OFF", Long.MAX_VALUE),
+    ONE_MIN("1m", 60_000L),
+    THREE_MIN("3m", 180_000L),
+    FIVE_MIN("5m", 300_000L)
 }
 
 /**
@@ -129,6 +158,7 @@ enum class SocialProactivityMode(
  */
 data class AppSettings(
     val displayMode: DisplayMode = DisplayMode.AVATAR,
+    val autoEnterRoomIdle: RoomIdleAutoEnterOption = RoomIdleAutoEnterOption.OFF,
     val avatarPalette: AvatarPalette = AvatarPalette.NEON_LIME,
     val retroPixelGridEffect: Boolean = true,
     val followFaceOnScreen: Boolean = false,

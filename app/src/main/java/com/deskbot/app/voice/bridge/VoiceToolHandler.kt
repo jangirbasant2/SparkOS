@@ -2,6 +2,8 @@ package com.deskbot.app.voice.bridge
 
 import com.deskbot.app.avatar.engine.AvatarResolvedState
 import com.deskbot.app.avatar.engine.ComposedFaceSpec
+import com.deskbot.app.avatar.room.NotebookSection
+import com.deskbot.app.core.config.DisplayMode
 import com.deskbot.app.devicecontrol.HostPhoneControlGateway
 import com.deskbot.app.memory.SparkMemoryManager
 import com.deskbot.app.vision.VisionResult
@@ -93,6 +95,10 @@ class VoiceToolHandler(
     private val onPushLiveScreenFrame: (ByteArray) -> Boolean = { false },
     private val onMinimizeSpark: () -> Boolean = { false },
     private val onMaximizeSpark: () -> Boolean = { false },
+    private val onSetDisplayMode: (DisplayMode) -> Unit = { mode -> onSetPreviewVisible(mode == DisplayMode.CAMERA_DEBUG) },
+    private val onShowMemoryNotebook: (String, NotebookSection) -> Boolean = { _, _ -> false },
+    private val onCloseMemoryNotebook: () -> Boolean = { false },
+    private val isInSparkRoomProvider: () -> Boolean = { false },
     private val onVoiceEvent: (VoiceEvent) -> Unit = {}
 ) {
     data class ToolExecutionResult(
@@ -107,6 +113,9 @@ class VoiceToolHandler(
             "get_live_vision_state" -> handleGetLiveVisionState()
             "list_known_gestures" -> handleListKnownGestures()
             "set_camera_preview_visible" -> handleSetPreviewVisible(call)
+            "set_display_mode" -> handleSetDisplayMode(call)
+            "show_memory_notebook" -> handleShowMemoryNotebook(call)
+            "close_memory_notebook" -> handleCloseMemoryNotebook()
             "set_bot_emotion" -> handleSetBotEmotion(call)
             "set_avatar_expression" -> handleSetAvatarExpression(call)
             "set_avatar_palette" -> handleSetAvatarPalette(call)
@@ -200,6 +209,9 @@ class VoiceToolHandler(
             ?: return JSONObject().put("status", "error").put("message", "SparkMemoryManager unavailable.")
         val query = argString(call, "query")
         val res = mgr.searchMemory(query)
+        if (isInSparkRoomProvider()) {
+            onShowMemoryNotebook(query, NotebookSection.ALL)
+        }
         val factsArr = JSONArray()
         for (f in res.matchingFacts) {
             factsArr.put(JSONObject().put("category", f.category).put("fact", f.fact))
@@ -234,6 +246,40 @@ class VoiceToolHandler(
     private fun handleMaximizeSpark(): JSONObject {
         val ok = onMaximizeSpark()
         return JSONObject().put("status", "ok").put("maximized", ok)
+    }
+
+    private fun handleSetDisplayMode(call: LiveFunctionCall): JSONObject {
+        val raw = argString(call, "mode")
+        val parsed = DisplayMode.fromNameOrAlias(raw)
+            ?: return JSONObject()
+                .put("status", "error")
+                .put("message", "Unknown display mode '$raw'. Supported: AVATAR, SPARK_ROOM, AVATAR_PIP, CAMERA_DEBUG.")
+        onSetDisplayMode(parsed)
+        return JSONObject()
+            .put("status", "ok")
+            .put("display_mode", parsed.name)
+            .put("label", parsed.displayLabel)
+    }
+
+    private fun handleShowMemoryNotebook(call: LiveFunctionCall): JSONObject {
+        val query = argString(call, "query")
+        val section = NotebookSection.fromNameOrAlias(argString(call, "section").takeIf { it.isNotEmpty() })
+        val started = onShowMemoryNotebook(query, section)
+        val snapshot = memoryManager?.uiSnapshot?.value
+        return JSONObject()
+            .put("status", if (started) "ok" else "error")
+            .put("display_mode", DisplayMode.SPARK_ROOM.name)
+            .put("section", section.name)
+            .put("query", query)
+            .put("fresh_start_blank", snapshot?.isFreshStartActive == true)
+            .put("facts_count", snapshot?.facts?.size ?: 0)
+    }
+
+    private fun handleCloseMemoryNotebook(): JSONObject {
+        val ok = onCloseMemoryNotebook()
+        return JSONObject()
+            .put("status", if (ok) "ok" else "ignored")
+            .put("closed", ok)
     }
 
     private fun handleSaveCustomGesture(call: LiveFunctionCall, nowMs: Long): JSONObject {
